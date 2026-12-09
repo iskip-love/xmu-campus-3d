@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>翔安校园 3D 导览</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div id="viewport"></div>
+
+  <aside id="panel">
+    <header>
+      <h1>翔安校园 3D 导览</h1>
+      <p class="subtitle">点击建筑查看信息 · 拖拽旋转 · 滚轮缩放</p>
+    </header>
+
+    <div class="search-box">
+      <input id="search-input" type="search" placeholder="搜索建筑，如：图书馆" autocomplete="off" />
+      <div id="search-results" class="hidden"></div>
+    </div>
+
+    <div id="category-filter" class="chips">
+      <button class="chip active" data-category="all">全部</button>
+      <button class="chip" data-category="图书馆">图书馆</button>
+      <button class="chip" data-category="教学楼">教学楼</button>
+      <button class="chip" data-category="学院楼">学院楼</button>
+      <button class="chip" data-category="食堂">食堂</button>
+      <button class="chip" data-category="生活">生活</button>
+      <button class="chip" data-category="体育">体育</button>
+    </div>
+
+    <ul id="building-list"></ul>
+
+    <footer>厦门大学 · 翔安校区（示意布局）</footer>
+  </aside>
+
+  <section id="info-card" class="hidden">
+    <button id="info-close" aria-label="关闭">×</button>
+    <span id="info-category" class="tag"></span>
+    <h2 id="info-name"></h2>
+    <p id="info-desc"></p>
+    <button id="info-focus">视角定位</button>
+  </section>
+
+  <div id="hint">左键拖拽旋转 · 右键拖拽平移 · 滚轮缩放</div>
+
+  <script src="vendor/three.min.js"></script>
+  <script src="vendor/OrbitControls.js"></script>
+  <script src="vendor/CSS2DRenderer.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/scene.js"></script>
+  <script src="js/interaction.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
