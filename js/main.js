@@ -20,6 +20,7 @@
   var infoDesc = document.getElementById("info-desc");
   var infoClose = document.getElementById("info-close");
   var infoFocus = document.getElementById("info-focus");
+  var xrayToggle = document.getElementById("xray-toggle");
 
   var current = null;
   var activeCategory = null;
@@ -29,6 +30,13 @@
   Scene3D.build(data);
   Picker.init(Scene3D.getRenderer().domElement, handlePick);
   renderList(null);
+
+  xrayToggle.addEventListener("click", function () {
+    var on = xrayToggle.getAttribute("aria-pressed") !== "true";
+    xrayToggle.setAttribute("aria-pressed", String(on));
+    xrayToggle.textContent = on ? "透视：开" : "透视：关";
+    Scene3D.setXray(on);
+  });
 
   /* ---------------- 点击建筑 ---------------- */
   function handlePick(building) {

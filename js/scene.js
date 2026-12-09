@@ -1,6 +1,7 @@
 /* ============================================================
    场景层：Three.js 初始化、建模、相机飞行、筛选
-   对外暴露 window.Scene3D，其他文件通过它调用 3D 能力。
+   视觉：深色全息 + 透视（地面/楼体半透明 + 地下空间）
+   对外暴露 window.Scene3D。
    ============================================================ */
 (function () {
   "use strict";
@@ -12,22 +13,28 @@
     labelRenderer: null,
     controls: null,
     container: null,
-    entries: [],        // 每栋建筑：{ building, mesh, roof, label }
+    entries: [],
     selectedId: null,
-    flying: null,       // 相机飞行动画状态
-    clock: null
+    flying: null,
+    clock: null,
+    xray: true,
+    ground: null,
+    underground: null,
+    undergroundLabels: []
   };
 
   var GROUND_W = 700;
   var GROUND_D = 600;
+  var BASE_EMISSIVE = 0x0b2a33;
+  var SELECTED_EMISSIVE = 0x2fd8ff;
 
   /* ---------------- 初始化 ---------------- */
   function init(container) {
     state.container = container;
 
     var scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xdfe9f5);
-    scene.fog = new THREE.Fog(0xdfe9f5, 320, 620);
+    scene.background = new THREE.Color(0x040a10);
+    scene.fog = new THREE.Fog(0x040a10, 300, 700);
 
     var camera = new THREE.PerspectiveCamera(
       45,
@@ -35,17 +42,16 @@
       0.1,
       2000
     );
-    camera.position.set(0, 300, 110);
+    camera.position.set(0, 240, 180);
 
     var renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(container.clientWidth, container.clientHeight);
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.enabled = false;
     renderer.outputEncoding = THREE.sRGBEncoding;
     container.appendChild(renderer.domElement);
 
-    // 文字标签用 CSS 渲染，清晰且不吃 WebGL 性能
+    // 文字标签用 CSS 渲染
     var labelRenderer = new THREE.CSS2DRenderer();
     labelRenderer.setSize(container.clientWidth, container.clientHeight);
     labelRenderer.domElement.style.position = "absolute";
@@ -54,48 +60,57 @@
     labelRenderer.domElement.style.pointerEvents = "none";
     container.appendChild(labelRenderer.domElement);
 
-    // 光照：半球光给环境底色，平行光负责阴影
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x7f8c8d, 0.6));
+    // 冷色环境光 + 一束偏蓝的主光
+    scene.add(new THREE.HemisphereLight(0x3fa8c8, 0x010305, 0.6));
 
-    var sun = new THREE.DirectionalLight(0xffffff, 0.75);
-    sun.position.set(120, 190, 110);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.near = 1;
-    sun.shadow.camera.far = 700;
-    sun.shadow.camera.left = -220;
-    sun.shadow.camera.right = 220;
-    sun.shadow.camera.top = 220;
-    sun.shadow.camera.bottom = -220;
-    sun.shadow.bias = -0.0004;
+    var sun = new THREE.DirectionalLight(0xbfefff, 0.9);
+    sun.position.set(120, 220, 100);
     scene.add(sun);
 
-    // 地面
+    // 地面：半透明，能透到地下
     var ground = new THREE.Mesh(
       new THREE.PlaneGeometry(GROUND_W, GROUND_D),
-      new THREE.MeshStandardMaterial({ color: 0x6f8f5f, roughness: 1 })
+      new THREE.MeshStandardMaterial({
+        color: 0x081a20,
+        roughness: 0.9,
+        metalness: 0.15,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false
+      })
     );
     ground.rotation.x = -Math.PI / 2;
-    ground.receiveShadow = true;
+    state.scene = scene;
+    state.ground = ground;
     scene.add(ground);
 
-    // 淡淡的网格，帮助判断距离
-    var grid = new THREE.GridHelper(320, 32, 0xffffff, 0xffffff);
+    // 霓虹网格
+    var grid = new THREE.GridHelper(700, 70, 0x2a8aa0, 0x123a46);
     grid.material.transparent = true;
-    grid.material.opacity = 0.14;
+    grid.material.opacity = 0.35;
     grid.position.y = 0.02;
     scene.add(grid);
 
-    // 轨道控制：拖拽旋转、右键平移、滚轮缩放
+    // 地块体积线框，暗示“悬浮地层”
+    var volume = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(GROUND_W, 8, GROUND_D)),
+      new THREE.LineBasicMaterial({
+        color: 0x1a5f70,
+        transparent: true,
+        opacity: 0.35
+      })
+    );
+    volume.position.y = -4;
+    scene.add(volume);
+
     var controls = new THREE.OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.minDistance = 30;
-    controls.maxDistance = 420;
+    controls.maxDistance = 500;
     controls.maxPolarAngle = Math.PI * 0.47;
     controls.target.set(0, 0, 10);
 
-    state.scene = scene;
     state.camera = camera;
     state.renderer = renderer;
     state.labelRenderer = labelRenderer;
@@ -115,105 +130,174 @@
       var len = Math.sqrt(dx * dx + dz * dz);
 
       var road = new THREE.Mesh(
-        new THREE.BoxGeometry(len, 0.15, r.width),
-        new THREE.MeshStandardMaterial({ color: 0x69737b, roughness: 1 })
+        new THREE.BoxGeometry(len, 0.12, r.width),
+        new THREE.MeshStandardMaterial({
+          color: 0x0d2a33,
+          roughness: 0.8,
+          metalness: 0.2,
+          transparent: true,
+          opacity: 0.65,
+          emissive: new THREE.Color(0x061a1f),
+          emissiveIntensity: 0.4
+        })
       );
       road.position.set((r.x1 + r.x2) / 2, 0.08, (r.z1 + r.z2) / 2);
       road.rotation.y = -Math.atan2(dz, dx);
-      road.receiveShadow = true;
       state.scene.add(road);
     });
 
-    // 湖面：圆片沿 y 轴压扁成椭圆
+    // 湖面
     (data.lakes || []).forEach(function (l) {
       var lake = new THREE.Mesh(
         new THREE.CircleGeometry(1, 48),
         new THREE.MeshStandardMaterial({
-          color: 0x5fa8d3,
-          roughness: 0.3,
-          metalness: 0.15,
+          color: 0x0b4a5e,
+          roughness: 0.25,
+          metalness: 0.55,
           transparent: true,
-          opacity: 0.92
+          opacity: 0.78,
+          emissive: new THREE.Color(0x08303c),
+          emissiveIntensity: 0.8
         })
       );
       lake.rotation.x = -Math.PI / 2;
       lake.scale.set(l.rx, l.rz, 1);
       lake.position.set(l.x, 0.05, l.z);
-      lake.receiveShadow = true;
       state.scene.add(lake);
     });
 
-    // 运动场：红色跑道环 + 绿色内场
+    // 运动场
     (data.fields || []).forEach(function (f) {
       var inner = new THREE.Mesh(
         new THREE.CircleGeometry(0.74, 48),
-        new THREE.MeshStandardMaterial({ color: 0x6f9e5f, roughness: 1 })
+        new THREE.MeshStandardMaterial({
+          color: 0x0a2018,
+          roughness: 1,
+          transparent: true,
+          opacity: 1.0
+        })
       );
       inner.rotation.x = -Math.PI / 2;
       inner.scale.set(f.rx, f.rz, 1);
       inner.position.set(f.x, 0.06, f.z);
-      inner.receiveShadow = true;
       state.scene.add(inner);
 
       var ring = new THREE.Mesh(
         new THREE.RingGeometry(0.74, 1, 48),
         new THREE.MeshStandardMaterial({
-          color: 0xb45f4a,
-          roughness: 0.95,
-          side: THREE.DoubleSide
+          color: 0xcf6a4a,
+          roughness: 0.9,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.8,
+          emissive: new THREE.Color(0x3a120a),
+          emissiveIntensity: 0.8
         })
       );
       ring.rotation.x = -Math.PI / 2;
       ring.scale.set(f.rx, f.rz, 1);
       ring.position.set(f.x, 0.07, f.z);
-      ring.receiveShadow = true;
       state.scene.add(ring);
     });
 
     // 建筑
     data.buildings.forEach(function (b) {
       var isOval = b.shape === "oval";
+      var tint = new THREE.Color(b.color).lerp(new THREE.Color(0x2fa8c8), 0.62);
 
       var mesh = new THREE.Mesh(
         isOval
           ? new THREE.CylinderGeometry(1, 1, b.h, 32)
           : new THREE.BoxGeometry(b.w, b.h, b.d),
         new THREE.MeshStandardMaterial({
-          color: new THREE.Color(b.color),
-          roughness: 0.72,
-          metalness: 0.04
+          color: tint,
+          roughness: 0.35,
+          metalness: 0.45,
+          transparent: true,
+          opacity: 0.44,
+          depthWrite: false,
+          emissive: new THREE.Color(BASE_EMISSIVE),
+          emissiveIntensity: 1.0,
+          side: THREE.DoubleSide
         })
       );
       if (isOval) mesh.scale.set(b.w / 2, 1, b.d / 2);
       mesh.position.set(b.x, b.h / 2, b.z);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
       mesh.userData.building = b;
       state.scene.add(mesh);
 
-      // 楼顶压边，避免所有建筑都像纯色积木
+      // 发光边缘
+      var edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(mesh.geometry),
+        new THREE.LineBasicMaterial({
+          color: 0x8ff0ff,
+          transparent: true,
+          opacity: 1.0
+        })
+      );
+      mesh.add(edges);
+
+      // 屋顶
       var roof = new THREE.Mesh(
         isOval
           ? new THREE.CylinderGeometry(1.02, 1.02, 0.6, 32)
           : new THREE.BoxGeometry(b.w + 0.6, 0.6, b.d + 0.6),
-        new THREE.MeshStandardMaterial({ color: 0x34495e, roughness: 0.9 })
+        new THREE.MeshStandardMaterial({
+          color: 0x0a2630,
+          roughness: 0.6,
+          metalness: 0.4,
+          transparent: true,
+          opacity: 0.65,
+          emissive: new THREE.Color(0x12505e),
+          emissiveIntensity: 0.8
+        })
       );
       if (isOval) roof.scale.set(b.w / 2, 1, b.d / 2);
       roof.position.set(b.x, b.h + 0.3, b.z);
-      roof.castShadow = true;
       state.scene.add(roof);
 
-      // 图书馆的中庭：屋顶中央开一块绿地，俯视时能认出来
+      // 图书馆中庭
       if (b.id === "library") {
         var court = new THREE.Mesh(
           new THREE.BoxGeometry(b.w * 0.42, 0.5, b.d * 0.42),
-          new THREE.MeshStandardMaterial({ color: 0x4f7f5a, roughness: 1 })
+          new THREE.MeshStandardMaterial({
+            color: 0x1f6f5a,
+            roughness: 1,
+            emissive: new THREE.Color(0x0d3a2e),
+            emissiveIntensity: 0.9
+          })
         );
         court.position.set(b.x, b.h + 0.58, b.z);
         state.scene.add(court);
       }
 
-      // CSS2D 文字标签
+      // 楼层楼板：透视时能看到一层层结构
+      var floors = [];
+      var floorMat = new THREE.MeshStandardMaterial({
+        color: 0x2fb0cc,
+        roughness: 0.4,
+        metalness: 0.4,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+        emissive: new THREE.Color(0x10505f),
+        emissiveIntensity: 1.2
+      });
+
+      for (var y = 4; y < b.h - 0.5; y += 4) {
+        var slab = new THREE.Mesh(
+          isOval
+            ? new THREE.CylinderGeometry(1, 1, 0.12, 24)
+            : new THREE.BoxGeometry(b.w - 0.7, 0.12, b.d - 0.7),
+          floorMat
+        );
+        if (isOval) slab.scale.set(b.w / 2, 1, b.d / 2);
+        slab.position.set(b.x, y, b.z);
+        state.scene.add(slab);
+        floors.push(slab);
+      }
+
+      // 楼名标签
       var el = document.createElement("div");
       el.className = "building-label";
       el.textContent = b.name;
@@ -226,15 +310,146 @@
         building: b,
         mesh: mesh,
         roof: roof,
+        edges: edges,
+        floors: floors,
         label: label,
         categoryVisible: true
       });
     });
 
+    buildUnderground(data);
     buildTrees(data);
   }
 
-  /* ---------------- 树木（纯装饰） ---------------- */
+  /* ---------------- 地下空间（示意） ---------------- */
+  function buildUnderground(data) {
+    var group = new THREE.Group();
+    state.underground = group;
+
+    var ug = data.underground || {};
+    var lineMat = new THREE.LineBasicMaterial({
+      color: 0xff9a66,
+      transparent: true,
+      opacity: 0.8
+    });
+
+    // 地下停车场
+    if (ug.parking) {
+      var p = ug.parking;
+      var depth = p.depth || 6;
+
+      var floor = new THREE.Mesh(
+        new THREE.BoxGeometry(p.w, 0.35, p.d),
+        new THREE.MeshStandardMaterial({
+          color: 0x3a1c10,
+          roughness: 0.9,
+          metalness: 0.2,
+          transparent: true,
+          opacity: 0.85,
+          emissive: new THREE.Color(0x5a2410),
+          emissiveIntensity: 0.9
+        })
+      );
+      floor.position.set(p.x, -depth, p.z);
+      group.add(floor);
+
+      // 地下空间线框
+      var boxEdges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(new THREE.BoxGeometry(p.w, depth, p.d)),
+        lineMat
+      );
+      boxEdges.position.set(p.x, -depth / 2, p.z);
+      group.add(boxEdges);
+
+      // 柱子
+      var columnMat = new THREE.MeshStandardMaterial({
+        color: 0xd98a5a,
+        roughness: 0.4,
+        metalness: 0.5,
+        transparent: true,
+        opacity: 0.75,
+        emissive: new THREE.Color(0x5a2410),
+        emissiveIntensity: 0.9
+      });
+
+      for (var cx = -p.w / 2 + 5; cx <= p.w / 2 - 5; cx += 8) {
+        for (var cz = -p.d / 2 + 5; cz <= p.d / 2 - 5; cz += 8) {
+          var column = new THREE.Mesh(
+            new THREE.BoxGeometry(0.8, depth - 0.4, 0.8),
+            columnMat
+          );
+          column.position.set(p.x + cx, -depth / 2, p.z + cz);
+          group.add(column);
+        }
+      }
+
+      // 车位线
+      var lineMatSolid = new THREE.MeshStandardMaterial({
+        color: 0xffd0b0,
+        roughness: 0.8,
+        transparent: true,
+        opacity: 0.55,
+        emissive: new THREE.Color(0x5a3020),
+        emissiveIntensity: 0.8
+      });
+
+      for (var lx = -p.w / 2 + 3; lx <= p.w / 2 - 3; lx += 4) {
+        var line = new THREE.Mesh(
+          new THREE.BoxGeometry(0.12, 0.05, p.d - 2),
+          lineMatSolid
+        );
+        line.position.set(p.x + lx, -depth + 0.25, p.z);
+        group.add(line);
+      }
+
+      var pLabelEl = document.createElement("div");
+      pLabelEl.className = "underground-label";
+      pLabelEl.textContent = "地下停车场（示意）";
+      var pLabel = new THREE.CSS2DObject(pLabelEl);
+      pLabel.position.set(p.x, -depth + 0.5, p.z + p.d / 2 + 3);
+      group.add(pLabel);
+      state.undergroundLabels.push(pLabel);
+
+      var upLight = new THREE.PointLight(0xff9a66, 1.6, 46, 2);
+      upLight.position.set(p.x, -depth + 2.5, p.z);
+      group.add(upLight);
+    }
+
+    // 地下通道
+    (ug.tunnels || []).forEach(function (t) {
+      var dx = t.x2 - t.x1;
+      var dz = t.z2 - t.z1;
+      var len = Math.sqrt(dx * dx + dz * dz);
+
+      var tunnel = new THREE.Mesh(
+        new THREE.BoxGeometry(len, 2.4, t.width),
+        new THREE.MeshStandardMaterial({
+          color: 0xd98a5a,
+          roughness: 0.5,
+          metalness: 0.4,
+          transparent: true,
+          opacity: 0.4,
+          emissive: new THREE.Color(0x5a2410),
+          emissiveIntensity: 0.9
+        })
+      );
+      tunnel.position.set((t.x1 + t.x2) / 2, -3.5, (t.z1 + t.z2) / 2);
+      tunnel.rotation.y = -Math.atan2(dz, dx);
+      group.add(tunnel);
+
+      var tEdges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(tunnel.geometry),
+        lineMat
+      );
+      tEdges.position.copy(tunnel.position);
+      tEdges.rotation.copy(tunnel.rotation);
+      group.add(tEdges);
+    });
+
+    state.scene.add(group);
+  }
+
+  /* ---------------- 树木 ---------------- */
   function mulberry32(seed) {
     return function () {
       seed |= 0;
@@ -261,9 +476,19 @@
 
     var trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 1.5, 5);
     var leafGeo = new THREE.ConeGeometry(1.1, 3.6, 6);
-    var trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4f2a, roughness: 1 });
-    var leafMats = [0x2f7d4f, 0x3d8b57, 0x26704a, 0x4a9a63].map(function (c) {
-      return new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 });
+    var trunkMat = new THREE.MeshStandardMaterial({
+      color: 0x1a2a2a,
+      roughness: 1
+    });
+    var leafMats = [0x1f5a52, 0x2a6f63, 0x184d47, 0x33796b].map(function (c) {
+      return new THREE.MeshStandardMaterial({
+        color: c,
+        roughness: 0.9,
+        transparent: true,
+        opacity: 0.85,
+        emissive: new THREE.Color(0x0a2a26),
+        emissiveIntensity: 0.5
+      });
     });
 
     var spots = [
@@ -324,7 +549,6 @@
           leafMats[Math.floor(rand() * leafMats.length)]
         );
         leaves.position.y = 3.3;
-        leaves.castShadow = true;
 
         tree.add(trunk);
         tree.add(leaves);
@@ -339,12 +563,32 @@
     state.scene.add(group);
   }
 
+  /* ---------------- 透视开关 ---------------- */
+  function setXray(on) {
+    state.xray = on;
+    state.ground.material.opacity = on ? 0.55 : 0.96;
+    state.underground.visible = on;
+    state.undergroundLabels.forEach(function (label) {
+      label.visible = on;
+    });
+
+    state.entries.forEach(function (entry) {
+      entry.mesh.material.opacity = on ? 0.44 : 0.96;
+      entry.mesh.material.depthWrite = !on;
+      entry.roof.material.opacity = on ? 0.65 : 0.98;
+      entry.edges.visible = entry.categoryVisible;
+      entry.floors.forEach(function (slab) {
+        slab.visible = on && entry.categoryVisible;
+      });
+    });
+  }
+
   /* ---------------- 选中高亮 ---------------- */
   function select(id) {
     state.entries.forEach(function (entry) {
       var on = entry.building.id === id;
-      entry.mesh.material.emissive.setHex(on ? 0xffffff : 0x000000);
-      entry.mesh.material.emissiveIntensity = on ? 0.28 : 0;
+      entry.mesh.material.emissive.setHex(on ? SELECTED_EMISSIVE : BASE_EMISSIVE);
+      entry.mesh.material.emissiveIntensity = on ? 1.1 : 0.7;
       entry.mesh.scale.setScalar(on ? 1.03 : 1);
     });
     state.selectedId = id;
@@ -376,13 +620,16 @@
       var show = !category || entry.building.category === category;
       entry.mesh.visible = show;
       entry.roof.visible = show;
+      entry.edges.visible = show;
       entry.categoryVisible = show;
       entry.label.visible = show;
+      entry.floors.forEach(function (slab) {
+        slab.visible = show && state.xray;
+      });
     });
   }
 
-  /* 标签避让：按屏幕距离挑出互不重叠的标签。
-     楼越高优先级越高，选中的楼强制显示。 */
+  /* 标签避让 */
   var labelVector = new THREE.Vector3();
 
   function updateLabels() {
@@ -424,7 +671,6 @@
     var accepted = [];
 
     candidates.forEach(function (candidate) {
-      // 标签大致是横向的长条，用椭圆判断重叠更贴近实际
       var ok = accepted.every(function (other) {
         var dx = (other.x - candidate.x) / 135;
         var dy = (other.y - candidate.y) / 32;
@@ -454,7 +700,6 @@
 
     var dt = Math.min(state.clock.getDelta(), 0.05);
 
-    // 相机飞行动画：smoothstep 缓动
     if (state.flying) {
       var f = state.flying;
       f.t = Math.min(1, f.t + dt / f.duration);
@@ -471,13 +716,13 @@
     state.labelRenderer.render(state.scene, state.camera);
   }
 
-  /* ---------------- 对外接口 ---------------- */
   window.Scene3D = {
     init: init,
     build: build,
     select: select,
     focus: focus,
     filter: filter,
+    setXray: setXray,
     getCamera: function () { return state.camera; },
     getRenderer: function () { return state.renderer; },
     getEntries: function () { return state.entries; }

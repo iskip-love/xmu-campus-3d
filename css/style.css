@@ -1,10 +1,10 @@
-/* ---------- 基础 ---------- */
+/* ---------- 基础：深色全息 ---------- */
 :root {
-  --panel-bg: rgba(255, 255, 255, 0.86);
-  --ink: #14202b;
-  --muted: #5b6b7a;
-  --accent: #1f6feb;
-  --line: rgba(20, 32, 43, 0.1);
+  --panel-bg: rgba(5, 15, 23, 0.86);
+  --ink: #d9f6ff;
+  --muted: #6f9fb0;
+  --accent: #4fd8ff;
+  --line: rgba(79, 216, 255, 0.18);
 }
 
 * {
@@ -21,7 +21,7 @@ body {
 body {
   font-family: "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   color: var(--ink);
-  background: #dfe9f5;
+  background: #040a10;
 }
 
 .hidden {
@@ -52,23 +52,50 @@ body {
   padding: 18px;
   overflow: auto;
   background: var(--panel-bg);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(255, 255, 255, 0.7);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--line);
   border-radius: 18px;
-  box-shadow: 0 18px 50px rgba(20, 40, 70, 0.18);
+  box-shadow:
+    0 18px 50px rgba(0, 0, 0, 0.5),
+    inset 0 0 30px rgba(79, 216, 255, 0.03);
 }
 
 #panel h1 {
   margin: 0;
   font-size: 18px;
   letter-spacing: 0.5px;
+  color: #eafcff;
 }
 
 .subtitle {
   margin: 6px 0 0;
   font-size: 12px;
   color: var(--muted);
+}
+
+/* ---------- 透视开关 ---------- */
+.mode-toggle {
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border: 1px solid rgba(79, 216, 255, 0.45);
+  border-radius: 10px;
+  background: rgba(79, 216, 255, 0.08);
+  color: var(--accent);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.mode-toggle:hover {
+  background: rgba(79, 216, 255, 0.16);
+}
+
+.mode-toggle[aria-pressed="false"] {
+  border-color: var(--line);
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.03);
 }
 
 /* ---------- 搜索 ---------- */
@@ -81,16 +108,20 @@ body {
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #fff;
+  background: rgba(3, 10, 16, 0.85);
   color: var(--ink);
   font-size: 14px;
   outline: none;
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 
+#search-input::placeholder {
+  color: rgba(111, 159, 176, 0.75);
+}
+
 #search-input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(31, 111, 235, 0.12);
+  box-shadow: 0 0 0 3px rgba(79, 216, 255, 0.12);
 }
 
 #search-results {
@@ -102,10 +133,10 @@ body {
   max-height: 260px;
   overflow: auto;
   padding: 4px;
-  background: #fff;
+  background: rgba(4, 13, 20, 0.98);
   border: 1px solid var(--line);
   border-radius: 12px;
-  box-shadow: 0 14px 34px rgba(20, 40, 70, 0.18);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.6);
 }
 
 .result-item {
@@ -117,14 +148,14 @@ body {
   border: none;
   border-radius: 8px;
   background: transparent;
-  font-size: 13px;
   color: var(--ink);
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
 
 .result-item:hover {
-  background: rgba(31, 111, 235, 0.08);
+  background: rgba(79, 216, 255, 0.1);
 }
 
 .result-cat {
@@ -149,7 +180,7 @@ body {
   padding: 5px 10px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: #fff;
+  background: rgba(255, 255, 255, 0.03);
   color: var(--muted);
   font-size: 12px;
   cursor: pointer;
@@ -157,13 +188,13 @@ body {
 }
 
 .chip:hover {
-  border-color: rgba(31, 111, 235, 0.4);
+  border-color: rgba(79, 216, 255, 0.45);
 }
 
 .chip.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: #04121a;
 }
 
 /* ---------- 建筑列表 ---------- */
@@ -189,7 +220,7 @@ body {
 }
 
 .list-item:hover {
-  background: rgba(31, 111, 235, 0.08);
+  background: rgba(79, 216, 255, 0.1);
 }
 
 #panel footer {
@@ -209,16 +240,17 @@ body {
   width: 300px;
   padding: 18px;
   background: var(--panel-bg);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(255, 255, 255, 0.7);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--line);
   border-radius: 18px;
-  box-shadow: 0 18px 50px rgba(20, 40, 70, 0.2);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
 }
 
 #info-card h2 {
   margin: 8px 0 6px;
   font-size: 20px;
+  color: #eafcff;
 }
 
 #info-card p {
@@ -231,9 +263,10 @@ body {
 .tag {
   display: inline-block;
   padding: 3px 8px;
+  border: 1px solid rgba(79, 216, 255, 0.35);
   border-radius: 999px;
-  background: #34495e;
-  color: #fff;
+  background: rgba(79, 216, 255, 0.1);
+  color: var(--accent);
   font-size: 11px;
 }
 
@@ -254,28 +287,38 @@ body {
   border: none;
   border-radius: 10px;
   background: var(--accent);
-  color: #fff;
+  color: #04121a;
   font-size: 13px;
   cursor: pointer;
 }
 
 #info-focus:hover {
-  background: #1a5fcc;
+  background: #7fe6ff;
 }
 
 /* ---------- 3D 文字标签 ---------- */
 .building-label {
   padding: 3px 8px;
-  border: 1px solid rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(79, 216, 255, 0.35);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.84);
-  box-shadow: 0 2px 8px rgba(20, 40, 70, 0.15);
-  color: #123;
+  background: rgba(4, 16, 24, 0.88);
+  box-shadow: 0 0 12px rgba(79, 216, 255, 0.12);
+  color: #b9ecff;
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
   user-select: none;
-  transform: translateY(-4px);
+}
+
+.underground-label {
+  padding: 2px 8px;
+  border: 1px dashed rgba(255, 170, 120, 0.6);
+  border-radius: 6px;
+  background: rgba(40, 16, 8, 0.8);
+  color: #ffc9a8;
+  font-size: 10px;
+  white-space: nowrap;
+  user-select: none;
 }
 
 /* ---------- 底部提示 ---------- */
@@ -286,11 +329,12 @@ body {
   z-index: 10;
   transform: translateX(-50%);
   padding: 6px 14px;
+  border: 1px solid rgba(79, 216, 255, 0.12);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.7);
+  background: rgba(4, 14, 22, 0.75);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  color: #2c3e50;
+  color: #8fc4d4;
   font-size: 12px;
   pointer-events: none;
 }

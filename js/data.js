@@ -284,5 +284,14 @@ window.CAMPUS = {
   fields: [
     { x: 87.2, z: -28.4, rx: 18, rz: 13 },
     { x: -98.4, z: -26.3, rx: 18, rz: 13 }
-  ]
+  ],
+
+  /* 地下空间（示意，无真实测绘数据） */
+  underground: {
+    parking: { x: 30, z: -8, w: 34, d: 22, depth: 6 },
+    tunnels: [
+      { x1: 0, z1: -60, x2: 15, z2: 40, width: 3 },
+      { x1: 15, z1: 40, x2: 60, z2: 25, width: 3 }
+    ]
+  }
 };
