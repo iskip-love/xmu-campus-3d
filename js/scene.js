@@ -35,7 +35,7 @@
       0.1,
       2000
     );
-    camera.position.set(75, 80, 240);
+    camera.position.set(0, 300, 110);
 
     var renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -93,7 +93,7 @@
     controls.minDistance = 30;
     controls.maxDistance = 420;
     controls.maxPolarAngle = Math.PI * 0.47;
-    controls.target.set(-30, 0, 55);
+    controls.target.set(0, 0, 10);
 
     state.scene = scene;
     state.camera = camera;
@@ -143,16 +143,48 @@
       state.scene.add(lake);
     });
 
+    // 运动场：红色跑道环 + 绿色内场
+    (data.fields || []).forEach(function (f) {
+      var inner = new THREE.Mesh(
+        new THREE.CircleGeometry(0.74, 48),
+        new THREE.MeshStandardMaterial({ color: 0x6f9e5f, roughness: 1 })
+      );
+      inner.rotation.x = -Math.PI / 2;
+      inner.scale.set(f.rx, f.rz, 1);
+      inner.position.set(f.x, 0.06, f.z);
+      inner.receiveShadow = true;
+      state.scene.add(inner);
+
+      var ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.74, 1, 48),
+        new THREE.MeshStandardMaterial({
+          color: 0xb45f4a,
+          roughness: 0.95,
+          side: THREE.DoubleSide
+        })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.scale.set(f.rx, f.rz, 1);
+      ring.position.set(f.x, 0.07, f.z);
+      ring.receiveShadow = true;
+      state.scene.add(ring);
+    });
+
     // 建筑
     data.buildings.forEach(function (b) {
+      var isOval = b.shape === "oval";
+
       var mesh = new THREE.Mesh(
-        new THREE.BoxGeometry(b.w, b.h, b.d),
+        isOval
+          ? new THREE.CylinderGeometry(1, 1, b.h, 32)
+          : new THREE.BoxGeometry(b.w, b.h, b.d),
         new THREE.MeshStandardMaterial({
           color: new THREE.Color(b.color),
           roughness: 0.72,
           metalness: 0.04
         })
       );
+      if (isOval) mesh.scale.set(b.w / 2, 1, b.d / 2);
       mesh.position.set(b.x, b.h / 2, b.z);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -161,12 +193,25 @@
 
       // 楼顶压边，避免所有建筑都像纯色积木
       var roof = new THREE.Mesh(
-        new THREE.BoxGeometry(b.w + 0.6, 0.6, b.d + 0.6),
+        isOval
+          ? new THREE.CylinderGeometry(1.02, 1.02, 0.6, 32)
+          : new THREE.BoxGeometry(b.w + 0.6, 0.6, b.d + 0.6),
         new THREE.MeshStandardMaterial({ color: 0x34495e, roughness: 0.9 })
       );
+      if (isOval) roof.scale.set(b.w / 2, 1, b.d / 2);
       roof.position.set(b.x, b.h + 0.3, b.z);
       roof.castShadow = true;
       state.scene.add(roof);
+
+      // 图书馆的中庭：屋顶中央开一块绿地，俯视时能认出来
+      if (b.id === "library") {
+        var court = new THREE.Mesh(
+          new THREE.BoxGeometry(b.w * 0.42, 0.5, b.d * 0.42),
+          new THREE.MeshStandardMaterial({ color: 0x4f7f5a, roughness: 1 })
+        );
+        court.position.set(b.x, b.h + 0.58, b.z);
+        state.scene.add(court);
+      }
 
       // CSS2D 文字标签
       var el = document.createElement("div");
@@ -222,13 +267,13 @@
     });
 
     var spots = [
-      { x0: 20, x1: 92, z0: 0, z1: 33, count: 26 },
-      { x0: -130, x1: -60, z0: 35, z1: 95, count: 30 },
-      { x0: -60, x1: 60, z0: 82, z1: 100, count: 20 },
-      { x0: -60, x1: 85, z0: -35, z1: 0, count: 22 },
-      { x0: -140, x1: -90, z0: -30, z1: 20, count: 14 },
-      { x0: 75, x1: 100, z0: 0, z1: 80, count: 12 },
-      { x0: -140, x1: 150, z0: 108, z1: 160, count: 40 }
+      { x0: 10, x1: 62, z0: -92, z1: -25, count: 24 },
+      { x0: -136, x1: -80, z0: -60, z1: 90, count: 30 },
+      { x0: -12, x1: 58, z0: -22, z1: 38, count: 20 },
+      { x0: 58, x1: 120, z0: -20, z1: 92, count: 22 },
+      { x0: -80, x1: 80, z0: 82, z1: 130, count: 26 },
+      { x0: -80, x1: 80, z0: -96, z1: -78, count: 14 },
+      { x0: -140, x1: 140, z0: 116, z1: 160, count: 34 }
     ];
 
     var group = new THREE.Group();
@@ -252,6 +297,13 @@
           var dx = (x - l.x) / l.rx;
           var dz = (z - l.z) / l.rz;
           return dx * dx + dz * dz < 1.2;
+        });
+        if (blocked) continue;
+
+        blocked = (data.fields || []).some(function (f) {
+          var dx = (x - f.x) / f.rx;
+          var dz = (z - f.z) / f.rz;
+          return dx * dx + dz * dz < 1.15;
         });
         if (blocked) continue;
 
