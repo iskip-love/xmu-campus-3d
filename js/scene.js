@@ -108,7 +108,7 @@
     controls.dampingFactor = 0.08;
     controls.minDistance = 30;
     controls.maxDistance = 500;
-    controls.maxPolarAngle = Math.PI * 0.47;
+    controls.maxPolarAngle = Math.PI;
     controls.target.set(0, 0, 10);
 
     state.camera = camera;
