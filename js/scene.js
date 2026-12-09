@@ -18,8 +18,8 @@
     clock: null
   };
 
-  var GROUND_W = 320;
-  var GROUND_D = 260;
+  var GROUND_W = 700;
+  var GROUND_D = 600;
 
   /* ---------------- 初始化 ---------------- */
   function init(container) {
@@ -27,7 +27,7 @@
 
     var scene = new THREE.Scene();
     scene.background = new THREE.Color(0xdfe9f5);
-    scene.fog = new THREE.Fog(0xdfe9f5, 300, 560);
+    scene.fog = new THREE.Fog(0xdfe9f5, 320, 620);
 
     var camera = new THREE.PerspectiveCamera(
       45,
@@ -35,7 +35,7 @@
       0.1,
       2000
     );
-    camera.position.set(130, 115, 165);
+    camera.position.set(80, 78, 235);
 
     var renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -55,32 +55,32 @@
     container.appendChild(labelRenderer.domElement);
 
     // 光照：半球光给环境底色，平行光负责阴影
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x7f8c8d, 0.85));
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x7f8c8d, 0.6));
 
-    var sun = new THREE.DirectionalLight(0xffffff, 0.9);
-    sun.position.set(110, 170, 90);
+    var sun = new THREE.DirectionalLight(0xffffff, 0.75);
+    sun.position.set(120, 190, 110);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 1;
-    sun.shadow.camera.far = 520;
-    sun.shadow.camera.left = -180;
-    sun.shadow.camera.right = 180;
-    sun.shadow.camera.top = 180;
-    sun.shadow.camera.bottom = -180;
+    sun.shadow.camera.far = 700;
+    sun.shadow.camera.left = -220;
+    sun.shadow.camera.right = 220;
+    sun.shadow.camera.top = 220;
+    sun.shadow.camera.bottom = -220;
     sun.shadow.bias = -0.0004;
     scene.add(sun);
 
     // 地面
     var ground = new THREE.Mesh(
       new THREE.PlaneGeometry(GROUND_W, GROUND_D),
-      new THREE.MeshStandardMaterial({ color: 0xa9c29a, roughness: 1 })
+      new THREE.MeshStandardMaterial({ color: 0x6f8f5f, roughness: 1 })
     );
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
     scene.add(ground);
 
     // 淡淡的网格，帮助判断距离
-    var grid = new THREE.GridHelper(GROUND_W, 32, 0xffffff, 0xffffff);
+    var grid = new THREE.GridHelper(320, 32, 0xffffff, 0xffffff);
     grid.material.transparent = true;
     grid.material.opacity = 0.14;
     grid.position.y = 0.02;
@@ -90,10 +90,10 @@
     var controls = new THREE.OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.minDistance = 35;
-    controls.maxDistance = 340;
+    controls.minDistance = 30;
+    controls.maxDistance = 420;
     controls.maxPolarAngle = Math.PI * 0.47;
-    controls.target.set(0, 4, 0);
+    controls.target.set(-20, 0, 55);
 
     state.scene = scene;
     state.camera = camera;
@@ -122,6 +122,25 @@
       road.rotation.y = -Math.atan2(dz, dx);
       road.receiveShadow = true;
       state.scene.add(road);
+    });
+
+    // 湖面：圆片沿 y 轴压扁成椭圆
+    (data.lakes || []).forEach(function (l) {
+      var lake = new THREE.Mesh(
+        new THREE.CircleGeometry(1, 48),
+        new THREE.MeshStandardMaterial({
+          color: 0x5fa8d3,
+          roughness: 0.3,
+          metalness: 0.15,
+          transparent: true,
+          opacity: 0.92
+        })
+      );
+      lake.rotation.x = -Math.PI / 2;
+      lake.scale.set(l.rx, l.rz, 1);
+      lake.position.set(l.x, 0.05, l.z);
+      lake.receiveShadow = true;
+      state.scene.add(lake);
     });
 
     // 建筑
@@ -158,8 +177,114 @@
       label.position.set(b.x, b.h + 5, b.z);
       state.scene.add(label);
 
-      state.entries.push({ building: b, mesh: mesh, roof: roof, label: label });
+      state.entries.push({
+        building: b,
+        mesh: mesh,
+        roof: roof,
+        label: label,
+        categoryVisible: true
+      });
     });
+
+    buildTrees(data);
+  }
+
+  /* ---------------- 树木（纯装饰） ---------------- */
+  function mulberry32(seed) {
+    return function () {
+      seed |= 0;
+      seed = (seed + 0x6d2b79f5) | 0;
+      var t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function distanceToSegment(px, pz, x1, z1, x2, z2) {
+    var dx = x2 - x1;
+    var dz = z2 - z1;
+    var len2 = dx * dx + dz * dz;
+    var t = len2 ? ((px - x1) * dx + (pz - z1) * dz) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    var qx = x1 + t * dx;
+    var qz = z1 + t * dz;
+    return Math.sqrt((px - qx) * (px - qx) + (pz - qz) * (pz - qz));
+  }
+
+  function buildTrees(data) {
+    var rand = mulberry32(20261209);
+
+    var trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 1.5, 5);
+    var leafGeo = new THREE.ConeGeometry(1.1, 3.6, 6);
+    var trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4f2a, roughness: 1 });
+    var leafMats = [0x2f7d4f, 0x3d8b57, 0x26704a, 0x4a9a63].map(function (c) {
+      return new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 });
+    });
+
+    var spots = [
+      { x0: 20, x1: 92, z0: 0, z1: 33, count: 26 },
+      { x0: -130, x1: -60, z0: 35, z1: 95, count: 30 },
+      { x0: -60, x1: 60, z0: 82, z1: 100, count: 20 },
+      { x0: -60, x1: 85, z0: -35, z1: 0, count: 22 },
+      { x0: -140, x1: -90, z0: -30, z1: 20, count: 14 },
+      { x0: 75, x1: 100, z0: 0, z1: 80, count: 12 },
+      { x0: -140, x1: 150, z0: 108, z1: 160, count: 40 }
+    ];
+
+    var group = new THREE.Group();
+
+    spots.forEach(function (spot) {
+      var placed = 0;
+      var tries = 0;
+
+      while (placed < spot.count && tries < spot.count * 10) {
+        tries++;
+
+        var x = spot.x0 + rand() * (spot.x1 - spot.x0);
+        var z = spot.z0 + rand() * (spot.z1 - spot.z0);
+
+        var blocked = data.buildings.some(function (b) {
+          return Math.abs(x - b.x) < b.w / 2 + 2 && Math.abs(z - b.z) < b.d / 2 + 2;
+        });
+        if (blocked) continue;
+
+        blocked = (data.lakes || []).some(function (l) {
+          var dx = (x - l.x) / l.rx;
+          var dz = (z - l.z) / l.rz;
+          return dx * dx + dz * dz < 1.2;
+        });
+        if (blocked) continue;
+
+        blocked = data.roads.some(function (r) {
+          return distanceToSegment(x, z, r.x1, r.z1, r.x2, r.z2) < r.width / 2 + 2.5;
+        });
+        if (blocked) continue;
+
+        var scale = 0.75 + rand() * 0.6;
+
+        var tree = new THREE.Group();
+
+        var trunk = new THREE.Mesh(trunkGeo, trunkMat);
+        trunk.position.y = 0.75;
+
+        var leaves = new THREE.Mesh(
+          leafGeo,
+          leafMats[Math.floor(rand() * leafMats.length)]
+        );
+        leaves.position.y = 3.3;
+        leaves.castShadow = true;
+
+        tree.add(trunk);
+        tree.add(leaves);
+        tree.position.set(x, 0, z);
+        tree.scale.setScalar(scale);
+
+        group.add(tree);
+        placed++;
+      }
+    });
+
+    state.scene.add(group);
   }
 
   /* ---------------- 选中高亮 ---------------- */
@@ -199,7 +324,63 @@
       var show = !category || entry.building.category === category;
       entry.mesh.visible = show;
       entry.roof.visible = show;
+      entry.categoryVisible = show;
       entry.label.visible = show;
+    });
+  }
+
+  /* 标签避让：按屏幕距离挑出互不重叠的标签。
+     楼越高优先级越高，选中的楼强制显示。 */
+  var labelVector = new THREE.Vector3();
+
+  function updateLabels() {
+    var w = state.container.clientWidth;
+    var h = state.container.clientHeight;
+    if (!w || !h) return;
+
+    var candidates = [];
+
+    state.entries.forEach(function (entry) {
+      if (!entry.categoryVisible) {
+        entry.label.visible = false;
+        return;
+      }
+
+      labelVector
+        .set(entry.building.x, entry.building.h + 5, entry.building.z)
+        .project(state.camera);
+
+      if (labelVector.z < -1 || labelVector.z > 1) {
+        entry.label.visible = false;
+        return;
+      }
+
+      candidates.push({
+        entry: entry,
+        x: (labelVector.x * 0.5 + 0.5) * w,
+        y: (-labelVector.y * 0.5 + 0.5) * h,
+        priority:
+          entry.building.h +
+          (entry.building.id === state.selectedId ? 1000 : 0)
+      });
+    });
+
+    candidates.sort(function (a, b) {
+      return b.priority - a.priority;
+    });
+
+    var accepted = [];
+
+    candidates.forEach(function (candidate) {
+      // 标签大致是横向的长条，用椭圆判断重叠更贴近实际
+      var ok = accepted.every(function (other) {
+        var dx = (other.x - candidate.x) / 135;
+        var dy = (other.y - candidate.y) / 32;
+        return dx * dx + dy * dy > 1;
+      });
+
+      candidate.entry.label.visible = ok;
+      if (ok) accepted.push(candidate);
     });
   }
 
@@ -232,6 +413,8 @@
     }
 
     state.controls.update();
+    state.camera.updateMatrixWorld();
+    updateLabels();
     state.renderer.render(state.scene, state.camera);
     state.labelRenderer.render(state.scene, state.camera);
   }

@@ -31,7 +31,7 @@ body {
 /* ---------- 3D 视口 ---------- */
 #viewport {
   position: fixed;
-  inset: 0;
+  inset: 0 0 0 302px;
 }
 
 #viewport canvas {
@@ -271,7 +271,7 @@ body {
   background: rgba(255, 255, 255, 0.84);
   box-shadow: 0 2px 8px rgba(20, 40, 70, 0.15);
   color: #123;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
   user-select: none;
@@ -297,6 +297,10 @@ body {
 
 /* ---------- 手机适配 ---------- */
 @media (max-width: 720px) {
+  #viewport {
+    inset: 0;
+  }
+
   #panel {
     top: 12px;
     left: 12px;
