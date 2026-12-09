@@ -20,7 +20,9 @@
     xray: true,
     ground: null,
     underground: null,
-    undergroundLabels: []
+    undergroundLabels: [],
+    details: null,
+    detailMat: null
   };
 
   var GROUND_W = 700;
@@ -317,8 +319,69 @@
       });
     });
 
+    buildFootprints();
     buildUnderground(data);
     buildTrees(data);
+  }
+
+  /* ---------------- 真实建筑轮廓层 ---------------- */
+  function buildFootprints() {
+    var list = window.FOOTPRINTS || [];
+    if (!list.length) return;
+
+    var group = new THREE.Group();
+
+    var mat = new THREE.MeshStandardMaterial({
+      color: 0x0f4654,
+      roughness: 0.45,
+      metalness: 0.35,
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false,
+      emissive: new THREE.Color(0x0a2a33),
+      emissiveIntensity: 0.7,
+      side: THREE.DoubleSide
+    });
+
+    var lineMat = new THREE.LineBasicMaterial({
+      color: 0x2a8fa8,
+      transparent: true,
+      opacity: 0.4
+    });
+
+    list.forEach(function (f) {
+      if (!f.poly || f.poly.length < 3) return;
+
+      var shape = new THREE.Shape();
+      f.poly.forEach(function (p, i) {
+        if (i === 0) shape.moveTo(p[0], -p[1]);
+        else shape.lineTo(p[0], -p[1]);
+      });
+      shape.closePath();
+
+      var height = Math.min(16, Math.max(6, Math.sqrt(f.area) * 0.12));
+      var geo = new THREE.ExtrudeGeometry(shape, {
+        depth: height,
+        bevelEnabled: false,
+        steps: 1
+      });
+
+      var mesh = new THREE.Mesh(geo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.y = 0;
+
+      var edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(geo),
+        lineMat
+      );
+      mesh.add(edges);
+
+      group.add(mesh);
+    });
+
+    state.details = group;
+    state.detailMat = mat;
+    state.scene.add(group);
   }
 
   /* ---------------- 地下空间（示意） ---------------- */
@@ -571,6 +634,7 @@
     state.undergroundLabels.forEach(function (label) {
       label.visible = on;
     });
+    if (state.detailMat) state.detailMat.opacity = on ? 0.3 : 0.55;
 
     state.entries.forEach(function (entry) {
       entry.mesh.material.opacity = on ? 0.44 : 0.96;
@@ -627,6 +691,8 @@
         slab.visible = show && state.xray;
       });
     });
+
+    if (state.details) state.details.visible = !category;
   }
 
   /* 标签避让 */
