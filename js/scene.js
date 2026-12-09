@@ -35,7 +35,7 @@
       0.1,
       2000
     );
-    camera.position.set(80, 78, 235);
+    camera.position.set(75, 80, 240);
 
     var renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -93,7 +93,7 @@
     controls.minDistance = 30;
     controls.maxDistance = 420;
     controls.maxPolarAngle = Math.PI * 0.47;
-    controls.target.set(-20, 0, 55);
+    controls.target.set(-30, 0, 55);
 
     state.scene = scene;
     state.camera = camera;
