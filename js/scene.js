@@ -36,7 +36,7 @@
 
     var scene = new THREE.Scene();
     scene.background = new THREE.Color(0x040a10);
-    scene.fog = new THREE.Fog(0x040a10, 300, 700);
+    scene.fog = new THREE.Fog(0x040a10, 450, 900);
 
     var camera = new THREE.PerspectiveCamera(
       45,
@@ -44,7 +44,7 @@
       0.1,
       2000
     );
-    camera.position.set(0, 240, 180);
+    camera.position.set(0, 360, 50);
 
     var renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -111,7 +111,7 @@
     controls.minDistance = 30;
     controls.maxDistance = 500;
     controls.maxPolarAngle = Math.PI;
-    controls.target.set(0, 0, 10);
+    controls.target.set(0, 0, -75);
 
     state.camera = camera;
     state.renderer = renderer;
@@ -204,8 +204,6 @@
 
     // 建筑
     data.buildings.forEach(function (b) {
-      if (b.id === "wenxuan") return; // 文宣楼已并入主楼群
-
       var fp = (window.NAMED_FOOTPRINTS || {})[b.id];
       if (fp && fp.anchor) {
         b.x = fp.anchor[0];
@@ -603,13 +601,8 @@
     });
 
     var spots = [
-      { x0: 10, x1: 62, z0: -92, z1: -25, count: 24 },
-      { x0: -136, x1: -80, z0: -60, z1: 90, count: 30 },
-      { x0: -12, x1: 58, z0: -22, z1: 38, count: 20 },
-      { x0: 58, x1: 120, z0: -20, z1: 92, count: 22 },
-      { x0: -80, x1: 80, z0: 82, z1: 130, count: 26 },
-      { x0: -80, x1: 80, z0: -96, z1: -78, count: 14 },
-      { x0: -140, x1: 140, z0: 116, z1: 160, count: 34 }
+      { x0: -165, x1: 130, z0: -190, z1: 40, count: 110 },
+      { x0: -140, x1: 140, z0: 40, z1: 90, count: 20 }
     ];
 
     var group = new THREE.Group();
