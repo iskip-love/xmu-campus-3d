@@ -18,17 +18,8 @@ window.CAMPUS = {
       desc: "校园的学习中心，藏书、自习区和借阅服务集中在这里。"
     },
     {
-      id: "wenxuan",
-      name: "文宣楼",
-      category: "教学楼",
-      x: 10.4, z: 45.3,
-      w: 8, d: 6, h: 16,
-      color: "#2980b9",
-      desc: "主楼群中的公共教学楼。"
-    },
-    {
       id: "zhulou",
-      name: "主楼",
+      name: "主楼群（文宣楼/主楼）",
       category: "教学楼",
       x: 15.2, z: 47.4,
       w: 8, d: 6, h: 16,
@@ -182,7 +173,7 @@ window.CAMPUS = {
       id: "activity",
       name: "学生活动中心（小巨蛋）",
       category: "生活",
-      x: 22.4, z: 4.2,
+      x: 99.5, z: -32.2,
       w: 10, d: 9, h: 12,
       color: "#e67e22",
       shape: "oval",

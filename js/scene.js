@@ -204,33 +204,74 @@
 
     // 建筑
     data.buildings.forEach(function (b) {
+      if (b.id === "wenxuan") return; // 文宣楼已并入主楼群
+
+      var fp = (window.NAMED_FOOTPRINTS || {})[b.id];
+      if (fp && fp.anchor) {
+        b.x = fp.anchor[0];
+        b.z = fp.anchor[1];
+      }
+
       var isOval = b.shape === "oval";
+      var hasPoly = !!(fp && fp.poly);
       var tint = new THREE.Color(b.color).lerp(new THREE.Color(0x2fa8c8), 0.62);
 
-      var mesh = new THREE.Mesh(
-        isOval
+      var mat = new THREE.MeshStandardMaterial({
+        color: tint,
+        roughness: 0.35,
+        metalness: 0.45,
+        transparent: true,
+        opacity: 0.44,
+        depthWrite: false,
+        emissive: new THREE.Color(BASE_EMISSIVE),
+        emissiveIntensity: 1.0,
+        side: THREE.DoubleSide
+      });
+
+      var shape = null;
+      var geo;
+      var mesh;
+
+      if (hasPoly) {
+        shape = new THREE.Shape();
+        fp.poly.forEach(function (p, i) {
+          if (i === 0) shape.moveTo(p[0], -p[1]);
+          else shape.lineTo(p[0], -p[1]);
+        });
+        shape.closePath();
+
+        (fp.holes || []).forEach(function (hole) {
+          var path = new THREE.Path();
+          hole.forEach(function (p, i) {
+            if (i === 0) path.moveTo(p[0], -p[1]);
+            else path.lineTo(p[0], -p[1]);
+          });
+          path.closePath();
+          shape.holes.push(path);
+        });
+
+        geo = new THREE.ExtrudeGeometry(shape, {
+          depth: b.h,
+          bevelEnabled: false,
+          steps: 1
+        });
+        mesh = new THREE.Mesh(geo, mat);
+        mesh.rotation.x = -Math.PI / 2;
+        mesh.position.y = 0;
+      } else {
+        geo = isOval
           ? new THREE.CylinderGeometry(1, 1, b.h, 32)
-          : new THREE.BoxGeometry(b.w, b.h, b.d),
-        new THREE.MeshStandardMaterial({
-          color: tint,
-          roughness: 0.35,
-          metalness: 0.45,
-          transparent: true,
-          opacity: 0.44,
-          depthWrite: false,
-          emissive: new THREE.Color(BASE_EMISSIVE),
-          emissiveIntensity: 1.0,
-          side: THREE.DoubleSide
-        })
-      );
-      if (isOval) mesh.scale.set(b.w / 2, 1, b.d / 2);
-      mesh.position.set(b.x, b.h / 2, b.z);
+          : new THREE.BoxGeometry(b.w, b.h, b.d);
+        mesh = new THREE.Mesh(geo, mat);
+        if (isOval) mesh.scale.set(b.w / 2, 1, b.d / 2);
+        mesh.position.set(b.x, b.h / 2, b.z);
+      }
+
       mesh.userData.building = b;
       state.scene.add(mesh);
 
-      // 发光边缘
       var edges = new THREE.LineSegments(
-        new THREE.EdgesGeometry(mesh.geometry),
+        new THREE.EdgesGeometry(geo),
         new THREE.LineBasicMaterial({
           color: 0x8ff0ff,
           transparent: true,
@@ -239,41 +280,41 @@
       );
       mesh.add(edges);
 
-      // 屋顶
-      var roof = new THREE.Mesh(
-        isOval
-          ? new THREE.CylinderGeometry(1.02, 1.02, 0.6, 32)
-          : new THREE.BoxGeometry(b.w + 0.6, 0.6, b.d + 0.6),
-        new THREE.MeshStandardMaterial({
-          color: 0x0a2630,
-          roughness: 0.6,
-          metalness: 0.4,
-          transparent: true,
-          opacity: 0.65,
-          emissive: new THREE.Color(0x12505e),
-          emissiveIntensity: 0.8
-        })
-      );
-      if (isOval) roof.scale.set(b.w / 2, 1, b.d / 2);
-      roof.position.set(b.x, b.h + 0.3, b.z);
-      state.scene.add(roof);
-
-      // 图书馆中庭
-      if (b.id === "library") {
-        var court = new THREE.Mesh(
-          new THREE.BoxGeometry(b.w * 0.42, 0.5, b.d * 0.42),
+      var roof = null;
+      if (!hasPoly) {
+        roof = new THREE.Mesh(
+          isOval
+            ? new THREE.CylinderGeometry(1.02, 1.02, 0.6, 32)
+            : new THREE.BoxGeometry(b.w + 0.6, 0.6, b.d + 0.6),
           new THREE.MeshStandardMaterial({
-            color: 0x1f6f5a,
-            roughness: 1,
-            emissive: new THREE.Color(0x0d3a2e),
-            emissiveIntensity: 0.9
+            color: 0x0a2630,
+            roughness: 0.6,
+            metalness: 0.4,
+            transparent: true,
+            opacity: 0.65,
+            emissive: new THREE.Color(0x12505e),
+            emissiveIntensity: 0.8
           })
         );
-        court.position.set(b.x, b.h + 0.58, b.z);
-        state.scene.add(court);
+        if (isOval) roof.scale.set(b.w / 2, 1, b.d / 2);
+        roof.position.set(b.x, b.h + 0.3, b.z);
+        state.scene.add(roof);
+
+        if (b.id === "library") {
+          var court = new THREE.Mesh(
+            new THREE.BoxGeometry(b.w * 0.42, 0.5, b.d * 0.42),
+            new THREE.MeshStandardMaterial({
+              color: 0x1f6f5a,
+              roughness: 1,
+              emissive: new THREE.Color(0x0d3a2e),
+              emissiveIntensity: 0.9
+            })
+          );
+          court.position.set(b.x, b.h + 0.58, b.z);
+          state.scene.add(court);
+        }
       }
 
-      // 楼层楼板：透视时能看到一层层结构
       var floors = [];
       var floorMat = new THREE.MeshStandardMaterial({
         color: 0x2fb0cc,
@@ -287,19 +328,25 @@
       });
 
       for (var y = 4; y < b.h - 0.5; y += 4) {
-        var slab = new THREE.Mesh(
-          isOval
-            ? new THREE.CylinderGeometry(1, 1, 0.12, 24)
-            : new THREE.BoxGeometry(b.w - 0.7, 0.12, b.d - 0.7),
-          floorMat
-        );
-        if (isOval) slab.scale.set(b.w / 2, 1, b.d / 2);
-        slab.position.set(b.x, y, b.z);
+        var slab;
+        if (hasPoly) {
+          slab = new THREE.Mesh(new THREE.ShapeGeometry(shape), floorMat);
+          slab.rotation.x = -Math.PI / 2;
+          slab.position.y = y;
+        } else {
+          slab = new THREE.Mesh(
+            isOval
+              ? new THREE.CylinderGeometry(1, 1, 0.12, 24)
+              : new THREE.BoxGeometry(b.w - 0.7, 0.12, b.d - 0.7),
+            floorMat
+          );
+          if (isOval) slab.scale.set(b.w / 2, 1, b.d / 2);
+          slab.position.set(b.x, y, b.z);
+        }
         state.scene.add(slab);
         floors.push(slab);
       }
 
-      // 楼名标签
       var el = document.createElement("div");
       el.className = "building-label";
       el.textContent = b.name;
@@ -315,6 +362,7 @@
         edges: edges,
         floors: floors,
         label: label,
+        footprint: hasPoly,
         categoryVisible: true
       });
     });
@@ -639,7 +687,7 @@
     state.entries.forEach(function (entry) {
       entry.mesh.material.opacity = on ? 0.44 : 0.96;
       entry.mesh.material.depthWrite = !on;
-      entry.roof.material.opacity = on ? 0.65 : 0.98;
+      if (entry.roof) entry.roof.material.opacity = on ? 0.65 : 0.98;
       entry.edges.visible = entry.categoryVisible;
       entry.floors.forEach(function (slab) {
         slab.visible = on && entry.categoryVisible;
@@ -653,7 +701,7 @@
       var on = entry.building.id === id;
       entry.mesh.material.emissive.setHex(on ? SELECTED_EMISSIVE : BASE_EMISSIVE);
       entry.mesh.material.emissiveIntensity = on ? 1.1 : 0.7;
-      entry.mesh.scale.setScalar(on ? 1.03 : 1);
+      entry.mesh.scale.setScalar(on && !entry.footprint ? 1.03 : 1);
     });
     state.selectedId = id;
   }
@@ -683,7 +731,7 @@
     state.entries.forEach(function (entry) {
       var show = !category || entry.building.category === category;
       entry.mesh.visible = show;
-      entry.roof.visible = show;
+      if (entry.roof) entry.roof.visible = show;
       entry.edges.visible = show;
       entry.categoryVisible = show;
       entry.label.visible = show;
