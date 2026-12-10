@@ -173,7 +173,7 @@ window.CAMPUS = {
       id: "activity",
       name: "学生活动中心（小巨蛋）",
       category: "生活",
-      x: 99.5, z: -32.2,
+      x: 22.4, z: 4.2,
       w: 10, d: 9, h: 12,
       color: "#e67e22",
       shape: "oval",
