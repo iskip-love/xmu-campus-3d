@@ -150,7 +150,7 @@
       state.scene.add(road);
     });
 
-    // 湖面：动态水纹 + 冷色高光
+    // 湖面：按原始轮廓生成，动态水纹 + 冷色高光
     (data.lakes || []).forEach(function (l, index) {
       var waterMat = new THREE.ShaderMaterial({
         uniforms: {
@@ -158,20 +158,20 @@
           uColor: { value: new THREE.Color(0x1f7fa8) }
         },
         vertexShader: [
-          "varying vec2 vUv;",
+          "varying vec3 vWorld;",
           "void main() {",
-          "  vUv = uv;",
+          "  vWorld = (modelMatrix * vec4(position, 1.0)).xyz;",
           "  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);",
           "}"
         ].join("\n"),
         fragmentShader: [
           "uniform float uTime;",
           "uniform vec3 uColor;",
-          "varying vec2 vUv;",
+          "varying vec3 vWorld;",
           "void main() {",
-          "  float w1 = sin(vUv.x * 22.0 + uTime * 1.6) * 0.5 + 0.5;",
-          "  float w2 = sin(vUv.y * 30.0 - uTime * 1.2) * 0.5 + 0.5;",
-          "  float ripple = smoothstep(0.62, 1.0, abs(sin((vUv.x + vUv.y) * 38.0 + uTime * 2.4)));",
+          "  float w1 = sin(vWorld.x * 0.55 + uTime * 1.6) * 0.5 + 0.5;",
+          "  float w2 = sin(vWorld.z * 0.70 - uTime * 1.2) * 0.5 + 0.5;",
+          "  float ripple = smoothstep(0.62, 1.0, abs(sin((vWorld.x + vWorld.z) * 0.85 + uTime * 2.4)));",
           "  vec3 col = mix(vec3(0.02, 0.10, 0.18), uColor, w1 * 0.55 + w2 * 0.45);",
           "  col += vec3(0.30, 0.62, 0.78) * ripple * 0.55;",
           "  gl_FragColor = vec4(col, 0.9);",
@@ -182,27 +182,48 @@
         side: THREE.DoubleSide
       });
 
-      var lake = new THREE.Mesh(new THREE.CircleGeometry(1, 48), waterMat);
-      lake.rotation.x = -Math.PI / 2;
-      lake.scale.set(l.rx, l.rz, 1);
-      lake.position.set(l.x, 0.05, l.z);
+      var lake;
+      if (l.poly) {
+        var shape = new THREE.Shape();
+        l.poly.forEach(function (p, i) {
+          if (i === 0) shape.moveTo(p[0], -p[1]);
+          else shape.lineTo(p[0], -p[1]);
+        });
+        shape.closePath();
+        (l.holes || []).forEach(function (hole) {
+          var path = new THREE.Path();
+          hole.forEach(function (p, i) {
+            if (i === 0) path.moveTo(p[0], -p[1]);
+            else path.lineTo(p[0], -p[1]);
+          });
+          path.closePath();
+          shape.holes.push(path);
+        });
+        lake = new THREE.Mesh(new THREE.ShapeGeometry(shape), waterMat);
+        lake.rotation.x = -Math.PI / 2;
+        lake.position.y = 0.05;
+
+        var shorePts = l.poly.map(function (p) {
+          return new THREE.Vector3(p[0], 0.07, p[1]);
+        });
+        var shore = new THREE.LineLoop(
+          new THREE.BufferGeometry().setFromPoints(shorePts),
+          new THREE.LineBasicMaterial({
+            color: 0x7fe6ff,
+            transparent: true,
+            opacity: 0.55
+          })
+        );
+        state.scene.add(shore);
+      } else {
+        lake = new THREE.Mesh(new THREE.CircleGeometry(1, 48), waterMat);
+        lake.rotation.x = -Math.PI / 2;
+        lake.scale.set(l.rx, l.rz, 1);
+        lake.position.set(l.x, 0.05, l.z);
+      }
+
       state.scene.add(lake);
       state.waterMats.push(waterMat);
-
-      // 湖岸发光描边
-      var shore = new THREE.Mesh(
-        new THREE.RingGeometry(0.98, 1.03, 64),
-        new THREE.MeshBasicMaterial({
-          color: 0x7fe6ff,
-          transparent: true,
-          opacity: 0.45,
-          side: THREE.DoubleSide
-        })
-      );
-      shore.rotation.x = -Math.PI / 2;
-      shore.scale.set(l.rx, l.rz, 1);
-      shore.position.set(l.x, 0.07, l.z);
-      state.scene.add(shore);
 
       if (index === 0) {
         var waterEl = document.createElement("div");
