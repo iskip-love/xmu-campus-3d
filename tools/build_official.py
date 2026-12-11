@@ -125,6 +125,57 @@ for slug, oname, label, cat, color, h, desc in LABELS:
 
 print("labeled", len(buildings))
 
+# 主楼不在官方接口里，但总平面图上位于文宣楼和坤銮楼之间，补一个多边形
+mid_lon = (118.309869 + 118.312579) / 2
+mid_lat = (24.605398 + 24.605672) / 2
+mx, mz = proj(mid_lon, mid_lat)
+zhulou_poly = [
+    [mx - 6.0, mz - 4.0], [mx + 6.0, mz - 4.0],
+    [mx + 6.0, mz + 4.0], [mx - 6.0, mz + 4.0],
+]
+buildings.append({
+    "id": "zhulou", "name": "主楼", "category": "教学楼",
+    "x": mx, "z": mz, "w": 12, "d": 8, "h": 20,
+    "color": "#34495e", "desc": "主楼群中的核心建筑，与文宣楼、坤銮楼、学武楼共同组成教学区。",
+})
+named_fp["zhulou"] = {"poly": zhulou_poly, "anchor": [mx, mz]}
+
+# 图书馆中庭：在官方外轮廓里挖一个洞，俯视时能看到四翼和天井
+lib_poly = named_fp["library"]["poly"]
+lxs = [p[0] for p in lib_poly]
+lzs = [p[1] for p in lib_poly]
+lcx = (min(lxs) + max(lxs)) / 2
+lcz = (min(lzs) + max(lzs)) / 2
+lhw = (max(lxs) - min(lxs)) * 0.32
+lhd = (max(lzs) - min(lzs)) * 0.32
+named_fp["library"]["holes"] = [[
+    [lcx - lhw, lcz - lhd], [lcx + lhw, lcz - lhd],
+    [lcx + lhw, lcz + lhd], [lcx - lhw, lcz + lhd],
+]]
+
+# 主楼移到图书馆南侧，避免被图书馆轮廓盖住
+new_z = max(lzs) + 4.0
+dz = new_z - mz
+for b in buildings:
+    if b["id"] == "zhulou":
+        b["z"] = new_z
+named_fp["zhulou"]["poly"] = [[p[0], p[1] + dz] for p in zhulou_poly]
+named_fp["zhulou"]["anchor"] = [mx, new_z]
+
+# 相对高度：按常见层高估算，统一 4m 层高
+HEIGHTS = {
+    "library": 26, "wenxuan": 20, "zhulou": 20, "kunluan": 20, "xuewu": 20,
+    "environment": 24, "energy": 22, "ocean": 24, "electronics": 24,
+    "aerospace": 26, "pharmacy": 22, "publichealth": 22, "medical": 24,
+    "life": 24, "informatics": 24, "exchange": 16, "activity": 14,
+    "gym": 15, "swimming": 10, "canteen-jf": 9, "canteen-ft": 9,
+    "lab": 12, "complex": 12,
+    "dorm-fr": 21, "dorm-na": 21, "dorm-bx": 21, "dorm-yx": 21,
+    "dorm-guo": 21, "dorm-ling": 21, "dorm-du": 21, "dorm-zs": 21,
+}
+for b in buildings:
+    b["h"] = HEIGHTS.get(b["id"], b["h"])
+
 SKIP = ["运动场", "篮球场", "排球场", "网球场", "高尔夫", "广场", "八闽园", "车库", "幼儿园"]
 generic = []
 for bid, pts in polys.items():
@@ -139,6 +190,21 @@ for bid, pts in polys.items():
     if a < 2:
         continue
     generic.append({"x": anc[0], "z": anc[1], "area": round(a, 1), "poly": poly})
+
+# 官方数据里没有轮廓的少数建筑，用小的示意轮廓补上，避免"楼不见了"
+seen = set()
+for bid, b in info.items():
+    if bid in polys:
+        continue
+    key = (b["name"], round(b["location"]["x"], 6), round(b["location"]["y"], 6))
+    if key in seen:
+        continue
+    seen.add(key)
+    cx, cz = proj(b["location"]["x"], b["location"]["y"])
+    generic.append({
+        "x": cx, "z": cz, "area": 24,
+        "poly": [[cx - 4, cz - 3], [cx + 4, cz - 3], [cx + 4, cz + 3], [cx - 4, cz + 3]],
+    })
 
 generic.sort(key=lambda g: -g["area"])
 print("generic", len(generic))
@@ -174,7 +240,7 @@ roads = [
 ]
 
 lakes = [
-    {"x": proj(118.3135, 24.6076)[0], "z": proj(118.3135, 24.6076)[1], "rx": 13, "rz": 9},
+    {"x": proj(118.3135, 24.6076)[0], "z": proj(118.3135, 24.6076)[1], "rx": 16, "rz": 10},
     {"x": proj(118.3150, 24.6090)[0], "z": proj(118.3150, 24.6090)[1], "rx": 10, "rz": 7},
 ]
 

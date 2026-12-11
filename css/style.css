@@ -310,6 +310,18 @@ body {
   user-select: none;
 }
 
+.water-label {
+  padding: 2px 10px;
+  border: 1px solid rgba(127, 230, 255, 0.6);
+  border-radius: 999px;
+  background: rgba(4, 30, 45, 0.82);
+  box-shadow: 0 0 14px rgba(127, 230, 255, 0.25);
+  color: #bff4ff;
+  font-size: 11px;
+  letter-spacing: 2px;
+  text-shadow: 0 0 8px rgba(127, 230, 255, 0.6);
+}
+
 .underground-label {
   padding: 2px 8px;
   border: 1px dashed rgba(255, 170, 120, 0.6);
