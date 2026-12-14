@@ -151,11 +151,37 @@ xmu-campus-3d/
 ```js
 Theme.apply(mood);                  // mood: calm | energetic | night | curious
 Weather.init(scene, camera);
-Weather.set("rain", 1);             // clear | rain | snow | fog | storm
+Weather.set("rain", 1);             // clear | cloudy | rain | storm | snow | fog | meteor
+Weather.setTime("night");           // day | dusk | night
 Weather.update(dt);                 // scene.js 的渲染循环会自动调用
+Weather.getCurrent();               // { type, time, intensity }
 Mood.init(function (mood) {});      // 测试结束回调 Theme.apply
 Mood.open(); Mood.close(); Mood.get(); Mood.finish(mood);
 ```
+
+## 天气系统（`js/weather.js`）
+
+左侧面板里多了一块“天气场景”，7 种天气 × 3 个时段可以任意组合，切换时按 `1 - e^(-dt*3.4)` 平滑过渡，不会硬切。
+
+| 天气 | id | 视觉表现 |
+| --- | --- | --- |
+| 晴天 | `clear` | 通透天空、日月、少量薄云 |
+| 阴天 | `cloudy` | 灰白天空、云量增加、光照变平 |
+| 雨天 | `rain` | 1500 条雨丝，带风偏 |
+| 雷暴 | `storm` | 更密的雨 + 闪电（点光源闪烁 + 天空闪白） |
+| 雪天 | `snow` | 1100 片雪花，左右摇摆下落 |
+| 大雾 | `fog` | 雾距压到 120–430，远景整片消失 |
+| 流星雨 | `meteor` | 星空加强 + 随机流星（带拖尾） |
+
+时段 `day` / `dusk` / `night` 影响天空渐变配色、雾色、日月位置与大小、星空亮度和灯光强度；进入页面时按本地时间自动选（7–17 点白天、17–19 点黄昏、其余夜晚）。
+
+实现要点：
+
+- 天空穹顶用 `ShaderMaterial` 做**屏幕纵向渐变**：相机默认从 `(0, 260, 250)` 俯视，地平线落在屏幕外，按几何高度算渐变会几乎只剩一个颜色。
+- 日月、流星按相机基向量摆在视野内，任何俯仰角都能看见；星空只分布在地平线以上。
+- `y = -2` 处铺了一块跟随雾色的“地平线延伸板”，用来消除场景地面（700×600）在斜视角下的硬边；材质是 `FrontSide`，从地底往上看会被剔除，不影响“转到地下”。
+- 深链接：`#w=rain&t=night` 可以直接分享某个场景，点天气 chip 时也会同步 URL（`history.replaceState`）。
+- 性能：雨、雪、星、流星都是一次性建好的 `Points` / `LineSegments`，逐帧只改 position 属性，不重建几何体。
 
 ## 验收清单
 
