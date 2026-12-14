@@ -24,7 +24,9 @@
     details: null,
     detailMat: null,
     waterMats: [],
-    elapsed: 0
+    elapsed: 0,
+    sun: null,
+    hemi: null
   };
 
   var GROUND_W = 700;
@@ -66,11 +68,14 @@
     container.appendChild(labelRenderer.domElement);
 
     // 冷色环境光 + 一束偏蓝的主光
-    scene.add(new THREE.HemisphereLight(0x3fa8c8, 0x010305, 0.6));
+    var hemi = new THREE.HemisphereLight(0x3fa8c8, 0x010305, 0.6);
+    scene.add(hemi);
+    state.hemi = hemi;
 
     var sun = new THREE.DirectionalLight(0xbfefff, 0.9);
     sun.position.set(120, 220, 100);
     scene.add(sun);
+    state.sun = sun;
 
     // 地面：半透明，能透到地下
     var ground = new THREE.Mesh(
@@ -768,6 +773,32 @@
     });
   }
 
+  /* ---------------- 主题接口 ---------------- */
+  function applyTheme(theme) {
+    if (!theme) return;
+
+    if (theme.sky !== undefined) state.scene.background.set(theme.sky);
+    if (state.scene.fog) {
+      if (theme.fog !== undefined) state.scene.fog.color.set(theme.fog);
+      if (theme.fogNear !== undefined) state.scene.fog.near = theme.fogNear;
+      if (theme.fogFar !== undefined) state.scene.fog.far = theme.fogFar;
+    }
+
+    if (state.sun) {
+      if (theme.sun !== undefined) state.sun.color.set(theme.sun);
+      if (theme.sunIntensity !== undefined) state.sun.intensity = theme.sunIntensity;
+    }
+
+    if (state.hemi) {
+      if (theme.hemi !== undefined) state.hemi.color.set(theme.hemi);
+      if (theme.hemiIntensity !== undefined) state.hemi.intensity = theme.hemiIntensity;
+    }
+
+    state.waterMats.forEach(function (mat) {
+      if (theme.water !== undefined) mat.uniforms.uColor.value.set(theme.water);
+    });
+  }
+
   /* ---------------- 选中高亮 ---------------- */
   function select(id) {
     state.entries.forEach(function (entry) {
@@ -892,6 +923,8 @@
       mat.uniforms.uTime.value = state.elapsed;
     });
 
+    if (window.Weather && Weather.update) Weather.update(dt);
+
     if (state.flying) {
       var f = state.flying;
       f.t = Math.min(1, f.t + dt / f.duration);
@@ -915,6 +948,8 @@
     focus: focus,
     filter: filter,
     setXray: setXray,
+    applyTheme: applyTheme,
+    getScene: function () { return state.scene; },
     getCamera: function () { return state.camera; },
     getRenderer: function () { return state.renderer; },
     getEntries: function () { return state.entries; }

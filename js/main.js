@@ -38,6 +38,21 @@
     Scene3D.setXray(on);
   });
 
+  // 天气/心情模块由队友实现；任一出错都不能影响地图本身
+  try {
+    if (window.Weather && Weather.init) {
+      Weather.init(Scene3D.getScene(), Scene3D.getCamera());
+    }
+
+    if (window.Mood && Mood.init) {
+      Mood.init(function (mood) {
+        if (window.Theme && Theme.apply) Theme.apply(mood);
+      });
+    }
+  } catch (err) {
+    console.warn("Weather/Mood init failed:", err);
+  }
+
   /* ---------------- 点击建筑 ---------------- */
   function handlePick(building) {
     if (building) {

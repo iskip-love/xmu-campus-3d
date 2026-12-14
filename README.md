@@ -63,6 +63,9 @@ xmu-campus-3d/
 │   ├── footprints.js     从总平面图提取的真实建筑轮廓（生成文件）
 │   ├── named_footprints.js  命名建筑的真实轮廓与锚点（生成文件）
 │   ├── scene.js          Three.js 场景、建模、相机动画、筛选
+│   ├── theme.js          心情 -> 天空/雾/灯光/水色/UI accent
+│   ├── weather.js        天气系统（空模块，prestoq 实现）
+│   ├── mood.js           心情测试（空模块，Polothen 实现）
 │   ├── interaction.js    鼠标点击拾取建筑
 │   └── main.js           面板、搜索、信息卡等页面逻辑
 ├── vendor/
@@ -137,9 +140,22 @@ xmu-campus-3d/
 
 | 成员 | 负责内容 |
 | --- | --- |
-| 成员 A | 场景与渲染：相机、光照、建筑建模、相机飞行动画 |
-| 成员 B | 界面与交互：页面布局、搜索、分类筛选、信息卡 |
-| 成员 C | 数据与交付：校园数据、README、测试、演示视频 |
+| iskip-love | 地图细化：几何/数据、道路与湖岸、高度表、材质与验收 |
+| prestoq | 天气系统：`js/weather.js`（雨/雪/雾/晴/雷暴、过渡与性能） |
+| Polothen | 心情测试 + vibe：`js/mood.js`、`js/theme.js`（首屏测试、结果映射） |
+
+共享文件 `index.html`、`main.js`、`scene.js` 由地图负责人统一改；天气和心情只新增自己的模块文件。
+
+### 模块接口
+
+```js
+Theme.apply(mood);                  // mood: calm | energetic | night | curious
+Weather.init(scene, camera);
+Weather.set("rain", 1);             // clear | rain | snow | fog | storm
+Weather.update(dt);                 // scene.js 的渲染循环会自动调用
+Mood.init(function (mood) {});      // 测试结束回调 Theme.apply
+Mood.open(); Mood.close(); Mood.get(); Mood.finish(mood);
+```
 
 ## 验收清单
 
