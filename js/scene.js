@@ -17,7 +17,7 @@
     selectedId: null,
     flying: null,
     clock: null,
-    xray: true,
+    xray: false,
     ground: null,
     underground: null,
     undergroundLabels: [],
@@ -29,6 +29,7 @@
 
   var GROUND_W = 700;
   var GROUND_D = 600;
+  var METERS_PER_UNIT = 6.65;
   var BASE_EMISSIVE = 0x0b2a33;
   var SELECTED_EMISSIVE = 0x2fd8ff;
 
@@ -46,7 +47,7 @@
       0.1,
       2000
     );
-    camera.position.set(0, 360, 50);
+    camera.position.set(0, 200, 220);
 
     var renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -97,14 +98,14 @@
 
     // 地块体积线框，暗示“悬浮地层”
     var volume = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(GROUND_W, 8, GROUND_D)),
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(GROUND_W, 2, GROUND_D)),
       new THREE.LineBasicMaterial({
         color: 0x1a5f70,
         transparent: true,
         opacity: 0.35
       })
     );
-    volume.position.y = -4;
+    volume.position.y = -1;
     scene.add(volume);
 
     var controls = new THREE.OrbitControls(camera, renderer.domElement);
@@ -113,7 +114,7 @@
     controls.minDistance = 30;
     controls.maxDistance = 500;
     controls.maxPolarAngle = Math.PI;
-    controls.target.set(0, 0, -75);
+    controls.target.set(0, 0, 20);
 
     state.camera = camera;
     state.renderer = renderer;
@@ -279,17 +280,19 @@
 
       var isOval = b.shape === "oval";
       var hasPoly = !!(fp && fp.poly);
-      var tint = new THREE.Color(b.color).lerp(new THREE.Color(0x2fa8c8), 0.62);
+      var hUnits = (b.parcel ? Math.min(b.h, 10) : b.h) / METERS_PER_UNIT;
+      b.hUnits = hUnits;
 
+      var wall = new THREE.Color(b.color || 0xd8cdb9).lerp(new THREE.Color(0xe8dfd0), 0.35);
       var mat = new THREE.MeshStandardMaterial({
-        color: tint,
-        roughness: 0.35,
-        metalness: 0.45,
+        color: wall,
+        roughness: 0.82,
+        metalness: 0.02,
         transparent: true,
-        opacity: 0.44,
-        depthWrite: false,
+        opacity: 0.96,
+        depthWrite: true,
         emissive: new THREE.Color(BASE_EMISSIVE),
-        emissiveIntensity: 1.0,
+        emissiveIntensity: 0.15,
         side: THREE.DoubleSide
       });
 
@@ -316,7 +319,7 @@
         });
 
         geo = new THREE.ExtrudeGeometry(shape, {
-          depth: b.h,
+          depth: hUnits,
           bevelEnabled: false,
           steps: 1
         });
@@ -325,11 +328,11 @@
         mesh.position.y = 0;
       } else {
         geo = isOval
-          ? new THREE.CylinderGeometry(1, 1, b.h, 32)
-          : new THREE.BoxGeometry(b.w, b.h, b.d);
+          ? new THREE.CylinderGeometry(1, 1, hUnits, 32)
+          : new THREE.BoxGeometry(b.w, hUnits, b.d);
         mesh = new THREE.Mesh(geo, mat);
         if (isOval) mesh.scale.set(b.w / 2, 1, b.d / 2);
-        mesh.position.set(b.x, b.h / 2, b.z);
+        mesh.position.set(b.x, hUnits / 2, b.z);
       }
 
       mesh.userData.building = b;
@@ -338,61 +341,55 @@
       var edges = new THREE.LineSegments(
         new THREE.EdgesGeometry(geo),
         new THREE.LineBasicMaterial({
-          color: 0x8ff0ff,
+          color: 0x9fd8e8,
           transparent: true,
-          opacity: 1.0
+          opacity: 0.55
         })
       );
       mesh.add(edges);
 
+      var roofMat = new THREE.MeshStandardMaterial({
+        color: 0xb5523c,
+        roughness: 0.9,
+        metalness: 0.02,
+        transparent: true,
+        opacity: 0.96,
+        emissive: new THREE.Color(0x1a0a06),
+        emissiveIntensity: 0.2,
+        side: THREE.DoubleSide
+      });
+
       var roof = null;
-      if (!hasPoly) {
+      if (hasPoly) {
+        roof = new THREE.Mesh(new THREE.ShapeGeometry(shape), roofMat);
+        roof.rotation.x = -Math.PI / 2;
+        roof.position.y = hUnits + 0.02;
+        state.scene.add(roof);
+      } else {
         roof = new THREE.Mesh(
           isOval
-            ? new THREE.CylinderGeometry(1.02, 1.02, 0.6, 32)
-            : new THREE.BoxGeometry(b.w + 0.6, 0.6, b.d + 0.6),
-          new THREE.MeshStandardMaterial({
-            color: 0x0a2630,
-            roughness: 0.6,
-            metalness: 0.4,
-            transparent: true,
-            opacity: 0.65,
-            emissive: new THREE.Color(0x12505e),
-            emissiveIntensity: 0.8
-          })
+            ? new THREE.CylinderGeometry(1.02, 1.02, 0.15, 32)
+            : new THREE.BoxGeometry(b.w + 0.3, 0.15, b.d + 0.3),
+          roofMat
         );
         if (isOval) roof.scale.set(b.w / 2, 1, b.d / 2);
-        roof.position.set(b.x, b.h + 0.3, b.z);
+        roof.position.set(b.x, hUnits + 0.075, b.z);
         state.scene.add(roof);
-
-        if (b.id === "library") {
-          var court = new THREE.Mesh(
-            new THREE.BoxGeometry(b.w * 0.42, 0.5, b.d * 0.42),
-            new THREE.MeshStandardMaterial({
-              color: 0x1f6f5a,
-              roughness: 1,
-              emissive: new THREE.Color(0x0d3a2e),
-              emissiveIntensity: 0.9
-            })
-          );
-          court.position.set(b.x, b.h + 0.58, b.z);
-          state.scene.add(court);
-        }
       }
 
       var floors = [];
       var floorMat = new THREE.MeshStandardMaterial({
-        color: 0x2fb0cc,
-        roughness: 0.4,
-        metalness: 0.4,
+        color: 0x9fc3c9,
+        roughness: 0.7,
+        metalness: 0.1,
         transparent: true,
-        opacity: 0.55,
+        opacity: 0.5,
         depthWrite: false,
-        emissive: new THREE.Color(0x10505f),
-        emissiveIntensity: 1.2
+        side: THREE.DoubleSide
       });
 
-      for (var y = 4; y < b.h - 0.5; y += 4) {
+      var floorStep = 4 / METERS_PER_UNIT;
+      for (var y = floorStep; y < hUnits - 0.05; y += floorStep) {
         var slab;
         if (hasPoly) {
           slab = new THREE.Mesh(new THREE.ShapeGeometry(shape), floorMat);
@@ -401,8 +398,8 @@
         } else {
           slab = new THREE.Mesh(
             isOval
-              ? new THREE.CylinderGeometry(1, 1, 0.12, 24)
-              : new THREE.BoxGeometry(b.w - 0.7, 0.12, b.d - 0.7),
+              ? new THREE.CylinderGeometry(1, 1, 0.02, 24)
+              : new THREE.BoxGeometry(b.w - 0.3, 0.02, b.d - 0.3),
             floorMat
           );
           if (isOval) slab.scale.set(b.w / 2, 1, b.d / 2);
@@ -417,7 +414,7 @@
       el.textContent = b.name;
 
       var label = new THREE.CSS2DObject(el);
-      label.position.set(b.x, b.h + 5, b.z);
+      label.position.set(b.x, hUnits + 1.2, b.z);
       state.scene.add(label);
 
       state.entries.push({
@@ -435,6 +432,7 @@
     buildFootprints();
     buildUnderground(data);
     buildTrees(data);
+    setXray(state.xray);
   }
 
   /* ---------------- 真实建筑轮廓层 ---------------- */
@@ -445,21 +443,28 @@
     var group = new THREE.Group();
 
     var mat = new THREE.MeshStandardMaterial({
-      color: 0x0f4654,
-      roughness: 0.45,
-      metalness: 0.35,
+      color: 0xb9b2a7,
+      roughness: 0.85,
+      metalness: 0.02,
       transparent: true,
-      opacity: 0.3,
+      opacity: 0.92,
+      depthWrite: true,
+      side: THREE.DoubleSide
+    });
+
+    var groundMat = new THREE.MeshStandardMaterial({
+      color: 0x2b4038,
+      roughness: 1,
+      transparent: true,
+      opacity: 0.65,
       depthWrite: false,
-      emissive: new THREE.Color(0x0a2a33),
-      emissiveIntensity: 0.7,
       side: THREE.DoubleSide
     });
 
     var lineMat = new THREE.LineBasicMaterial({
-      color: 0x2a8fa8,
+      color: 0x8fc6d4,
       transparent: true,
-      opacity: 0.4
+      opacity: 0.35
     });
 
     list.forEach(function (f) {
@@ -472,7 +477,15 @@
       });
       shape.closePath();
 
-      var height = Math.min(16, Math.max(6, Math.sqrt(f.area) * 0.12));
+      if (f.ground) {
+        var ground = new THREE.Mesh(new THREE.ShapeGeometry(shape), groundMat);
+        ground.rotation.x = -Math.PI / 2;
+        ground.position.y = 0.03;
+        group.add(ground);
+        return;
+      }
+
+      var height = (f.h || 12) / METERS_PER_UNIT;
       var geo = new THREE.ExtrudeGeometry(shape, {
         depth: height,
         bevelEnabled: false,
@@ -587,7 +600,7 @@
       state.undergroundLabels.push(pLabel);
 
       var upLight = new THREE.PointLight(0xff9a66, 1.6, 46, 2);
-      upLight.position.set(p.x, -depth + 2.5, p.z);
+      upLight.position.set(p.x, -depth + 0.5, p.z);
       group.add(upLight);
     }
 
@@ -598,7 +611,7 @@
       var len = Math.sqrt(dx * dx + dz * dz);
 
       var tunnel = new THREE.Mesh(
-        new THREE.BoxGeometry(len, 2.4, t.width),
+        new THREE.BoxGeometry(len, 0.5, t.width),
         new THREE.MeshStandardMaterial({
           color: 0xd98a5a,
           roughness: 0.5,
@@ -609,7 +622,7 @@
           emissiveIntensity: 0.9
         })
       );
-      tunnel.position.set((t.x1 + t.x2) / 2, -3.5, (t.z1 + t.z2) / 2);
+      tunnel.position.set((t.x1 + t.x2) / 2, -0.8, (t.z1 + t.z2) / 2);
       tunnel.rotation.y = -Math.atan2(dz, dx);
       group.add(tunnel);
 
@@ -724,7 +737,7 @@
         tree.add(trunk);
         tree.add(leaves);
         tree.position.set(x, 0, z);
-        tree.scale.setScalar(scale);
+        tree.scale.setScalar(scale * 0.16);
 
         group.add(tree);
         placed++;
@@ -742,7 +755,7 @@
     state.undergroundLabels.forEach(function (label) {
       label.visible = on;
     });
-    if (state.detailMat) state.detailMat.opacity = on ? 0.3 : 0.55;
+    if (state.detailMat) state.detailMat.opacity = on ? 0.3 : 0.92;
 
     state.entries.forEach(function (entry) {
       entry.mesh.material.opacity = on ? 0.44 : 0.96;
@@ -769,9 +782,10 @@
   /* ---------------- 相机飞行 ---------------- */
   function focus(building) {
     var size = Math.max(building.w, building.d);
+    var h = building.hUnits || 3;
     var toPos = new THREE.Vector3(
       building.x + size * 1.3 + 20,
-      Math.max(building.h * 2, 42),
+      Math.max(h * 4, 14),
       building.z + size * 1.8 + 30
     );
     var toTarget = new THREE.Vector3(building.x, 0, building.z);
@@ -820,7 +834,7 @@
       }
 
       labelVector
-        .set(entry.building.x, entry.building.h + 5, entry.building.z)
+        .set(entry.building.x, entry.building.hUnits + 1.2, entry.building.z)
         .project(state.camera);
 
       if (labelVector.z < -1 || labelVector.z > 1) {
