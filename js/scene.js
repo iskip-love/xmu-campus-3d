@@ -47,7 +47,7 @@
       0.1,
       2000
     );
-    camera.position.set(0, 200, 220);
+    camera.position.set(0, 260, 250);
 
     var renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
