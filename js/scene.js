@@ -24,6 +24,12 @@
     details: null,
     detailMat: null,
     waterMats: [],
+    roadMeshes: [],
+    lakeLabelAdded: false,
+    fish: null,
+    swans: null,
+    moveKeys: {},
+    moveVel: null,
     elapsed: 0,
     sun: null,
     hemi: null
@@ -32,6 +38,11 @@
   var GROUND_W = 700;
   var GROUND_D = 600;
   var METERS_PER_UNIT = 6.65;
+  var LAKE_BANK = 0.22;                                       // 岸顶到水面高差（约 1.5m）
+  var LAKE_WATER_DEPTH = 3.0 / METERS_PER_UNIT;               // 平均水深 3m
+  var LAKE_WATER_Y = -LAKE_BANK;                              // 水面高度
+  var LAKE_BED_Y = LAKE_WATER_Y - LAKE_WATER_DEPTH;           // 湖底基准高度
+  var LAKE_CELL = 1.15;                                       // 湖底地形网格最大边长（约 7.6m）
   var BASE_EMISSIVE = 0x0b2a33;
   var SELECTED_EMISSIVE = 0x2fd8ff;
 
@@ -81,25 +92,22 @@
     var ground = new THREE.Mesh(
       new THREE.PlaneGeometry(GROUND_W, GROUND_D),
       new THREE.MeshStandardMaterial({
-        color: 0x081a20,
+        color: 0x13171a,
         roughness: 0.9,
         metalness: 0.15,
         transparent: true,
         opacity: 0.55,
-        depthWrite: false
+        depthWrite: false,
+        side: THREE.DoubleSide
       })
     );
     ground.rotation.x = -Math.PI / 2;
+    ground.renderOrder = -4;
     state.scene = scene;
     state.ground = ground;
     scene.add(ground);
 
-    // 霓虹网格
-    var grid = new THREE.GridHelper(700, 70, 0x2a8aa0, 0x123a46);
-    grid.material.transparent = true;
-    grid.material.opacity = 0.35;
-    grid.position.y = 0.02;
-    scene.add(grid);
+    // 霓虹网格在 build(data) 里按湖面挖空后生成（见 buildGrid）
 
     // 地块体积线框，暗示“悬浮地层”
     var volume = new THREE.LineSegments(
@@ -116,45 +124,1903 @@
     var controls = new THREE.OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.minDistance = 30;
-    controls.maxDistance = 500;
+    controls.minDistance = 8;
+    controls.maxDistance = 1400;
     controls.maxPolarAngle = Math.PI;
     controls.target.set(0, 0, 20);
+    controls.zoomSpeed = 1.1;
 
     state.camera = camera;
     state.renderer = renderer;
     state.labelRenderer = labelRenderer;
     state.controls = controls;
     state.clock = new THREE.Clock();
+    state.moveVel = new THREE.Vector3();
 
     window.addEventListener("resize", resize);
+    window.addEventListener("keydown", onMoveKeyDown);
+    window.addEventListener("keyup", onMoveKeyUp);
     animate();
+  }
+
+  /* ---------------- 键盘自由移动（WASD / 方向键 + Q/E 升降 + Shift 加速） ---------------- */
+  var MOVE_CODES = {
+    KeyW: "forward", ArrowUp: "forward",
+    KeyS: "back", ArrowDown: "back",
+    KeyA: "left", ArrowLeft: "left",
+    KeyD: "right", ArrowRight: "right",
+    KeyQ: "down", KeyE: "up",
+    ShiftLeft: "boost", ShiftRight: "boost"
+  };
+  var moveFwd = new THREE.Vector3();
+  var moveRight = new THREE.Vector3();
+  var moveDesired = new THREE.Vector3();
+  var moveDelta = new THREE.Vector3();
+  var WORLD_UP = new THREE.Vector3(0, 1, 0);
+
+  function isTypingTarget(el) {
+    if (!el) return false;
+    var tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+  }
+
+  function onMoveKeyDown(event) {
+    if (isTypingTarget(event.target)) return;
+    var action = MOVE_CODES[event.code];
+    if (!action) return;
+    state.moveKeys[action] = true;
+    if (event.code.indexOf("Arrow") === 0) event.preventDefault();
+  }
+
+  function onMoveKeyUp(event) {
+    var action = MOVE_CODES[event.code];
+    if (!action) return;
+    state.moveKeys[action] = false;
+  }
+
+  function updateFreeMove(dt) {
+    var k = state.moveKeys;
+    var f = (k.forward ? 1 : 0) - (k.back ? 1 : 0);
+    var r = (k.right ? 1 : 0) - (k.left ? 1 : 0);
+    var u = (k.up ? 1 : 0) - (k.down ? 1 : 0);
+    var boost = k.boost ? 2.7 : 1;
+
+    moveDesired.set(0, 0, 0);
+    if (f || r || u) {
+      state.camera.getWorldDirection(moveFwd);
+      moveFwd.y = 0;
+      if (moveFwd.lengthSq() < 1e-6) moveFwd.set(0, 0, -1);
+      moveFwd.normalize();
+      moveRight.crossVectors(moveFwd, WORLD_UP).normalize();
+      if (f) moveDesired.addScaledVector(moveFwd, f);
+      if (r) moveDesired.addScaledVector(moveRight, r);
+      if (moveDesired.lengthSq() > 1) moveDesired.normalize();
+      moveDesired.multiplyScalar(26 * boost);
+      moveDesired.y = u * 15 * boost;
+    }
+
+    var smooth = 1 - Math.exp(-dt * 8);
+    state.moveVel.lerp(moveDesired, smooth);
+    if (state.moveVel.lengthSq() < 0.00002) {
+      state.moveVel.set(0, 0, 0);
+      return;
+    }
+
+    moveDelta.copy(state.moveVel).multiplyScalar(dt);
+    var cam = state.camera;
+    var nx = Math.max(-650, Math.min(650, cam.position.x + moveDelta.x));
+    var ny = Math.max(-30, Math.min(520, cam.position.y + moveDelta.y));
+    var nz = Math.max(-550, Math.min(550, cam.position.z + moveDelta.z));
+    moveDelta.set(nx - cam.position.x, ny - cam.position.y, nz - cam.position.z);
+    cam.position.add(moveDelta);
+    state.controls.target.add(moveDelta);
+  }
+
+  /* ---------------- 形状工具 ---------------- */
+  function makeShape(poly, holes) {
+    var shape = new THREE.Shape();
+    poly.forEach(function (p, i) {
+      if (i === 0) shape.moveTo(p[0], -p[1]);
+      else shape.lineTo(p[0], -p[1]);
+    });
+    shape.closePath();
+    (holes || []).forEach(function (hole) {
+      var path = new THREE.Path();
+      hole.forEach(function (p, i) {
+        if (i === 0) path.moveTo(p[0], -p[1]);
+        else path.lineTo(p[0], -p[1]);
+      });
+      path.closePath();
+      shape.holes.push(path);
+    });
+    return shape;
+  }
+
+  /* ---------------- 道路（折线带状网格，按类别合并） ---------------- */
+  var ROAD_STYLES = {
+    // 深色沥青车行道（带白色/灰色标线）
+    road: { color: 0x111416, opacity: 0.98, emissive: 0x050607, y: 0.048, emissiveIntensity: 0.3 },
+    service: { color: 0x181b1d, opacity: 0.92, emissive: 0x060708, y: 0.045, emissiveIntensity: 0.25 },
+    // 自行车道刷成暗绿色
+    cycle: { color: 0x143f2e, opacity: 0.88, emissive: 0x071a12, y: 0.044, emissiveIntensity: 0.35 },
+    // 步道/人行道用暖灰色铺装
+    path: { color: 0x2f2b23, opacity: 0.86, emissive: 0x0d0c08, y: 0.043, emissiveIntensity: 0.3 }
+  };
+
+  function appendRibbon(out, pts, width) {
+    if (!pts || pts.length < 2) return;
+    var half = width / 2;
+    var left = [];
+    var right = [];
+    var n = pts.length;
+
+    for (var i = 0; i < n; i++) {
+      var prev = i > 0 ? pts[i - 1] : null;
+      var next = i < n - 1 ? pts[i + 1] : null;
+      var n1 = null;
+      var n2 = null;
+      if (prev) {
+        var dx1 = pts[i][0] - prev[0];
+        var dz1 = pts[i][1] - prev[1];
+        var l1 = Math.hypot(dx1, dz1) || 1;
+        n1 = [-dz1 / l1, dx1 / l1];
+      }
+      if (next) {
+        var dx2 = next[0] - pts[i][0];
+        var dz2 = next[1] - pts[i][1];
+        var l2 = Math.hypot(dx2, dz2) || 1;
+        n2 = [-dz2 / l2, dx2 / l2];
+      }
+      var nx;
+      var nz;
+      var scale = half;
+      if (n1 && n2) {
+        var mx = n1[0] + n2[0];
+        var mz = n1[1] + n2[1];
+        var ml = Math.hypot(mx, mz);
+        if (ml < 1e-4) {
+          nx = n1[0];
+          nz = n1[1];
+        } else {
+          nx = mx / ml;
+          nz = mz / ml;
+          var cosHalf = nx * n1[0] + nz * n1[1];
+          scale = half / Math.max(0.35, cosHalf);
+          if (scale > half * 2.2) scale = half * 2.2;
+        }
+      } else {
+        var nn = n1 || n2 || [0, 1];
+        nx = nn[0];
+        nz = nn[1];
+      }
+      left.push([pts[i][0] + nx * scale, pts[i][1] + nz * scale]);
+      right.push([pts[i][0] - nx * scale, pts[i][1] - nz * scale]);
+    }
+
+    for (var j = 0; j < n - 1; j++) {
+      var l0 = left[j];
+      var r0 = right[j];
+      var l1p = left[j + 1];
+      var r1p = right[j + 1];
+      // 逆时针（从上方看）保证法线朝上，受光照正常
+      out.push(l0[0], 0, l0[1], l1p[0], 0, l1p[1], r0[0], 0, r0[1]);
+      out.push(r0[0], 0, r0[1], l1p[0], 0, l1p[1], r1p[0], 0, r1p[1]);
+    }
+  }
+
+  function offsetPolyline(pts, offset) {
+    var out = [];
+    var n = pts.length;
+    for (var i = 0; i < n; i++) {
+      var prev = i > 0 ? pts[i - 1] : null;
+      var next = i < n - 1 ? pts[i + 1] : null;
+      var n1 = null;
+      var n2 = null;
+      if (prev) {
+        var dx1 = pts[i][0] - prev[0];
+        var dz1 = pts[i][1] - prev[1];
+        var l1 = Math.hypot(dx1, dz1) || 1;
+        n1 = [-dz1 / l1, dx1 / l1];
+      }
+      if (next) {
+        var dx2 = next[0] - pts[i][0];
+        var dz2 = next[1] - pts[i][1];
+        var l2 = Math.hypot(dx2, dz2) || 1;
+        n2 = [-dz2 / l2, dx2 / l2];
+      }
+      var nx, nz, scale = offset;
+      if (n1 && n2) {
+        var mx = n1[0] + n2[0];
+        var mz = n1[1] + n2[1];
+        var ml = Math.hypot(mx, mz);
+        if (ml < 1e-4) {
+          nx = n1[0]; nz = n1[1];
+        } else {
+          nx = mx / ml; nz = mz / ml;
+          var cosHalf = nx * n1[0] + nz * n1[1];
+          scale = offset / Math.max(0.35, cosHalf);
+          if (Math.abs(scale) > Math.abs(offset) * 2.2) scale = offset * 2.2;
+        }
+      } else {
+        var nn = n1 || n2 || [0, 1];
+        nx = nn[0]; nz = nn[1];
+      }
+      out.push([pts[i][0] + nx * scale, pts[i][1] + nz * scale]);
+    }
+    return out;
+  }
+
+  function appendSegments(out, pts, y) {
+    for (var i = 0; i < pts.length - 1; i++) {
+      out.push(pts[i][0], y, pts[i][1], pts[i + 1][0], y, pts[i + 1][1]);
+    }
+  }
+
+  function appendDashedCenter(out, pts, dash, gap, y) {
+    var pos = 0;
+    var drawing = true;
+    var remaining = dash;
+    for (var i = 0; i < pts.length - 1; i++) {
+      var ax = pts[i][0], az = pts[i][1];
+      var bx = pts[i + 1][0], bz = pts[i + 1][1];
+      var segLen = Math.hypot(bx - ax, bz - az);
+      if (segLen < 1e-5) continue;
+      var ux = (bx - ax) / segLen;
+      var uz = (bz - az) / segLen;
+      var t = 0;
+      while (t < segLen - 1e-5) {
+        var step = Math.min(remaining, segLen - t);
+        if (drawing) {
+          var x1 = ax + ux * t;
+          var z1 = az + uz * t;
+          var x2 = ax + ux * (t + step);
+          var z2 = az + uz * (t + step);
+          out.push(x1, y, z1, x2, y, z2);
+        }
+        t += step;
+        remaining -= step;
+        if (remaining <= 1e-5) {
+          drawing = !drawing;
+          remaining = drawing ? dash : gap;
+        }
+      }
+    }
+  }
+
+  function addRoadLines(positions, color, opacity, renderOrder) {
+    if (!positions.length) return;
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    var lines = new THREE.LineSegments(
+      geo,
+      new THREE.LineBasicMaterial({
+        color: color, transparent: true, opacity: opacity, depthWrite: false
+      })
+    );
+    lines.renderOrder = renderOrder;
+    state.scene.add(lines);
+  }
+
+  function buildRoads(roads) {
+    var groups = {};
+    (roads || []).forEach(function (r) {
+      if (!r.pts || r.pts.length < 2) return;
+      var cls = r.cls || "road";
+      if (!groups[cls]) groups[cls] = [];
+      groups[cls].push(r);
+    });
+
+    var edgeLines = [];
+    var centerLines = [];
+
+    Object.keys(groups).forEach(function (cls) {
+      var style = ROAD_STYLES[cls] || ROAD_STYLES.road;
+      var positions = [];
+      groups[cls].forEach(function (r) {
+        appendRibbon(positions, r.pts, r.w || 1.2);
+      });
+      if (!positions.length) return;
+
+      var geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+      var normals = new Float32Array(positions.length);
+      for (var i = 1; i < normals.length; i += 3) {
+        normals[i] = 1;
+      }
+      geo.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+
+      var mat = new THREE.MeshStandardMaterial({
+        color: style.color,
+        roughness: 0.86,
+        metalness: 0.12,
+        transparent: true,
+        opacity: style.opacity,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        emissive: new THREE.Color(style.emissive),
+        emissiveIntensity: style.emissiveIntensity
+      });
+
+      var mesh = new THREE.Mesh(geo, mat);
+      mesh.position.y = style.y;
+      mesh.renderOrder = cls === "path" ? 2 : 1;
+      state.scene.add(mesh);
+      state.roadMeshes.push(mesh);
+
+      // 车行道标线：两侧边线 + 中央虚线
+      if (cls === "road" || cls === "cycle") {
+        groups[cls].forEach(function (r) {
+          var w = r.w || 1.2;
+          if (w < 1.0) return;
+          var yLine = 0.061;
+          var edgeOff = w / 2 - 0.07;
+          if (edgeOff > 0.15) {
+            var left = offsetPolyline(r.pts, edgeOff);
+            var right = offsetPolyline(r.pts, -edgeOff);
+            appendSegments(edgeLines, left, yLine);
+            appendSegments(edgeLines, right, yLine);
+          }
+          if (cls === "road" && w >= 1.5) {
+            appendDashedCenter(centerLines, r.pts, 0.7, 0.75, yLine + 0.002);
+          }
+        });
+      }
+    });
+
+    addRoadLines(edgeLines, 0xcfd8d9, 0.34, 3);
+    addRoadLines(centerLines, 0xf2f5f2, 0.62, 4);
+  }
+
+  /* ---------------- 地面挖湖 / 下沉湖盆 ---------------- */
+  function cutGroundForLakes(lakes) {
+    var holes = [];
+    (lakes || []).forEach(function (l) {
+      if (l.poly && l.poly.length >= 3) holes.push(l.poly);
+    });
+    // 形状坐标 (x, -z)：外框按逆时针给出，湖面多边形作为孔洞
+    var rect = [
+      [-GROUND_W / 2, -GROUND_D / 2],
+      [-GROUND_W / 2, GROUND_D / 2],
+      [GROUND_W / 2, GROUND_D / 2],
+      [GROUND_W / 2, -GROUND_D / 2]
+    ];
+    var shape = makeShape(rect, holes);
+    state.ground.geometry.dispose();
+    state.ground.geometry = new THREE.ShapeGeometry(shape);
+  }
+
+  function buildGrid(lakes) {
+    var boxes = [];
+    (lakes || []).forEach(function (l) {
+      if (!l.poly || l.poly.length < 3) return;
+      var minx = Infinity, maxx = -Infinity, minz = Infinity, maxz = -Infinity;
+      l.poly.forEach(function (p) {
+        if (p[0] < minx) minx = p[0];
+        if (p[0] > maxx) maxx = p[0];
+        if (p[1] < minz) minz = p[1];
+        if (p[1] > maxz) maxz = p[1];
+      });
+      boxes.push({ poly: l.poly, minx: minx - 0.6, maxx: maxx + 0.6, minz: minz - 0.6, maxz: maxz + 0.6 });
+    });
+
+    function isWater(x, z) {
+      for (var i = 0; i < boxes.length; i++) {
+        var b = boxes[i];
+        if (x < b.minx || x > b.maxx || z < b.minz || z > b.maxz) continue;
+        if (pointInPoly(x, z, b.poly)) return true;
+      }
+      return false;
+    }
+
+    function emitLine(x0, z0, x1, z1, out) {
+      var len = Math.hypot(x1 - x0, z1 - z0);
+      var steps = Math.max(1, Math.ceil(len / 2));
+      var runStart = null;
+      var runLast = null;
+      for (var s = 0; s <= steps; s++) {
+        var t = s / steps;
+        var px = x0 + (x1 - x0) * t;
+        var pz = z0 + (z1 - z0) * t;
+        if (!isWater(px, pz)) {
+          if (runStart === null) runStart = [px, pz];
+          runLast = [px, pz];
+        } else if (runStart !== null) {
+          if (Math.hypot(runLast[0] - runStart[0], runLast[1] - runStart[1]) > 0.01) {
+            out.push(runStart[0], 0.02, runStart[1], runLast[0], 0.02, runLast[1]);
+          }
+          runStart = null;
+          runLast = null;
+        }
+      }
+      if (runStart !== null && runLast !== null &&
+          Math.hypot(runLast[0] - runStart[0], runLast[1] - runStart[1]) > 0.01) {
+        out.push(runStart[0], 0.02, runStart[1], runLast[0], 0.02, runLast[1]);
+      }
+    }
+
+    var basePos = [];
+    var centerPos = [];
+    var extentX = GROUND_W / 2;
+    var extentZ = GROUND_D / 2;
+    var step = 10;
+    for (var x = -extentX + 10; x < extentX; x += step) {
+      var i = Math.round(x);
+      emitLine(x, -extentZ, x, extentZ, i === 0 ? centerPos : basePos);
+    }
+    for (var z = -extentZ + 10; z < extentZ; z += step) {
+      var j = Math.round(z);
+      emitLine(-extentX, z, extentX, z, j === 0 ? centerPos : basePos);
+    }
+
+    function addGridLines(pos, color) {
+      if (!pos.length) return;
+      var geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      var lines = new THREE.LineSegments(
+        geo,
+        new THREE.LineBasicMaterial({ color: color, transparent: true, opacity: 0.35 })
+      );
+      state.scene.add(lines);
+    }
+    addGridLines(basePos, 0x123a46);
+    addGridLines(centerPos, 0x2a8aa0);
+  }
+
+  /* ---------------- 湖底地形（程序化起伏 + 三角网细分） ---------------- */
+  function edgeKey(a, b) {
+    return a < b ? a + "_" + b : b + "_" + a;
+  }
+
+  function hashNoise(ix, iz) {
+    var s = Math.sin(ix * 127.1 + iz * 311.7) * 43758.5453123;
+    return s - Math.floor(s);
+  }
+
+  function smoothNoise2(x, z) {
+    var ix = Math.floor(x);
+    var iz = Math.floor(z);
+    var fx = x - ix;
+    var fz = z - iz;
+    var ux = fx * fx * (3 - 2 * fx);
+    var uz = fz * fz * (3 - 2 * fz);
+    var a = hashNoise(ix, iz);
+    var b = hashNoise(ix + 1, iz);
+    var c = hashNoise(ix, iz + 1);
+    var d = hashNoise(ix + 1, iz + 1);
+    return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
+  }
+
+  function fbm2(x, z) {
+    var v = 0;
+    var amp = 0.55;
+    var freq = 1;
+    for (var i = 0; i < 4; i++) {
+      v += amp * smoothNoise2(x * freq, z * freq);
+      freq *= 2.03;
+      amp *= 0.5;
+    }
+    return v;
+  }
+
+  function distanceToPolygonEdge(px, pz, poly) {
+    var best = Infinity;
+    for (var i = 0; i < poly.length; i++) {
+      var a = poly[i];
+      var b = poly[(i + 1) % poly.length];
+      var d = distanceToSegment(px, pz, a[0], a[1], b[0], b[1]);
+      if (d < best) best = d;
+    }
+    return best;
+  }
+
+  function smoothstepJS(a, b, x) {
+    var t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  }
+
+  // 湖底高度：岸边为 0，向湖心按指数剖面下降到约 3m 水深，叠加多层噪声形成
+  // 沟脊、浅滩和起伏的岸线；部分噪声会让浅滩露出水面。
+  function lakeBedHeight(x, z, edgeDist) {
+    var profile = 1 - Math.exp(-edgeDist / 0.6);
+    var base = LAKE_BED_Y * profile;
+
+    var fade = smoothstepJS(0, 0.28, edgeDist);
+    var broad = fbm2(x * 0.62 + 3.1, z * 0.62 - 1.7) * 2 - 1;          // 约 10m 尺度起伏
+    var ridge = 1 - Math.abs(fbm2(x * 1.15 - 7.3, z * 1.15 + 2.9) * 2 - 1); // 沟脊
+    var fine = smoothNoise2(x * 2.4 + 11.2, z * 2.4 + 4.4) * 2 - 1;     // 约 3m 细碎起伏
+    var rough = broad * 0.105 + ridge * 0.05 + fine * 0.028 - 0.035;
+
+    var y = base + fade * rough;
+    if (y > 0) y = 0;
+    if (y < LAKE_BED_Y - 0.17) y = LAKE_BED_Y - 0.17;
+    return y;
+  }
+
+  function buildLakeBeds(lakes) {
+    var positions = [];
+    var colors = [];
+
+    var cWet = new THREE.Color(0x27545a);
+    var cShallow = new THREE.Color(0x4a6a62);
+    var cRock = new THREE.Color(0x778a7e);
+    var cDeep = new THREE.Color(0x072430);
+    var tmp = new THREE.Color();
+
+    (lakes || []).forEach(function (l) {
+      if (!l.poly || l.poly.length < 3) return;
+      var poly = l.poly;
+
+      // 先用 earcut 三角化边界多边形（精确贴合湖岸）
+      var contour = poly.map(function (p) { return new THREE.Vector2(p[0], p[1]); });
+      var baseTris = THREE.ShapeUtils.triangulateShape(contour, []);
+      if (!baseTris || !baseTris.length) return;
+
+      var verts = poly.map(function (p) { return { x: p[0], z: p[1], boundary: true }; });
+      var triangles = baseTris.map(function (t) { return [t[0], t[1], t[2]]; });
+      var boundaryEdges = {};
+      for (var i = 0; i < poly.length; i++) {
+        boundaryEdges[edgeKey(i, (i + 1) % poly.length)] = true;
+      }
+
+      // 按最长边阈值做全边中点细分（共享边同时处理，不会出现 T 形裂缝）
+      for (var pass = 0; pass < 7; pass++) {
+        var longEdges = {};
+        var anyLong = false;
+        for (var ti = 0; ti < triangles.length; ti++) {
+          var tri = triangles[ti];
+          for (var e = 0; e < 3; e++) {
+            var a = tri[e];
+            var b = tri[(e + 1) % 3];
+            var k = edgeKey(a, b);
+            if (k in longEdges) continue;
+            var va = verts[a];
+            var vb = verts[b];
+            if ((va.x - vb.x) * (va.x - vb.x) + (va.z - vb.z) * (va.z - vb.z) > LAKE_CELL * LAKE_CELL) {
+              longEdges[k] = true;
+              anyLong = true;
+            } else {
+              longEdges[k] = false;
+            }
+          }
+        }
+        if (!anyLong) break;
+
+        var edgeMid = {};
+        for (var key in longEdges) {
+          if (!longEdges[key]) continue;
+          var parts = key.split("_");
+          var ia = parseInt(parts[0], 10);
+          var ib = parseInt(parts[1], 10);
+          var isBoundary = !!boundaryEdges[key];
+          var mid = {
+            x: (verts[ia].x + verts[ib].x) / 2,
+            z: (verts[ia].z + verts[ib].z) / 2,
+            boundary: isBoundary
+          };
+          var midIdx = verts.length;
+          verts.push(mid);
+          edgeMid[key] = midIdx;
+          if (isBoundary) {
+            delete boundaryEdges[key];
+            boundaryEdges[edgeKey(ia, midIdx)] = true;
+            boundaryEdges[edgeKey(midIdx, ib)] = true;
+          }
+        }
+
+        var nextTris = [];
+        function splitTriangle(a, b, c) {
+          var m;
+          m = edgeMid[edgeKey(a, b)];
+          if (m !== undefined) {
+            splitTriangle(a, m, c);
+            splitTriangle(m, b, c);
+            return;
+          }
+          m = edgeMid[edgeKey(b, c)];
+          if (m !== undefined) {
+            splitTriangle(b, m, a);
+            splitTriangle(m, c, a);
+            return;
+          }
+          m = edgeMid[edgeKey(c, a)];
+          if (m !== undefined) {
+            splitTriangle(c, m, b);
+            splitTriangle(m, a, b);
+            return;
+          }
+          nextTris.push([a, b, c]);
+        }
+
+        for (var t2 = 0; t2 < triangles.length; t2++) {
+          var tr = triangles[t2];
+          splitTriangle(tr[0], tr[1], tr[2]);
+        }
+        triangles = nextTris;
+      }
+
+      // 计算每个顶点的高度和颜色
+      var heights = new Array(verts.length);
+      for (var vi = 0; vi < verts.length; vi++) {
+        var v = verts[vi];
+        if (v.boundary) {
+          v.y = 0;
+        } else {
+          var dist = distanceToPolygonEdge(v.x, v.z, poly);
+          v.y = lakeBedHeight(v.x, v.z, dist);
+        }
+        heights[vi] = v.y;
+      }
+
+      function vertexColor(v, y) {
+        var mottle = 0.82 + 0.36 * smoothNoise2(v.x * 3.1 + 1.7, v.z * 3.1 - 5.3);
+        if (y >= LAKE_WATER_Y) {
+          // 露出水面的浅滩 / 岸坡：湿润岸边 -> 砂石 -> 岩石
+          var bankT = Math.max(0, Math.min(1, (y - LAKE_WATER_Y) / (0 - LAKE_WATER_Y)));
+          tmp.copy(cWet).lerp(cShallow, smoothstepJS(0.05, 0.55, bankT));
+          tmp.lerp(cRock, smoothstepJS(0.5, 1.0, bankT) * (0.55 + 0.45 * mottle));
+        } else {
+          var depthT = Math.max(0, Math.min(1, (LAKE_WATER_Y - y) / (LAKE_WATER_Y - (LAKE_BED_Y - 0.17))));
+          tmp.copy(cWet).lerp(cDeep, smoothstepJS(0.12, 0.78, depthT));
+        }
+        tmp.multiplyScalar(mottle);
+        return tmp;
+      }
+
+      for (var t3 = 0; t3 < triangles.length; t3++) {
+        var ta = triangles[t3];
+        for (var c = 0; c < 3; c++) {
+          var vi2 = ta[c];
+          var vv = verts[vi2];
+          positions.push(vv.x, vv.y, vv.z);
+          var col = vertexColor(vv, vv.y);
+          colors.push(col.r, col.g, col.b);
+        }
+      }
+    });
+
+    if (!positions.length) return;
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+
+    var mesh = new THREE.Mesh(
+      geo,
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.95,
+        metalness: 0.04,
+        side: THREE.DoubleSide,
+        flatShading: true,
+        transparent: false,
+        emissive: new THREE.Color(0x061a20),
+        emissiveIntensity: 0.35
+      })
+    );
+    mesh.renderOrder = 0;
+    state.scene.add(mesh);
+  }
+
+  /* ---------------- 湖中游鱼（芙蓉湖） ---------------- */
+  function buildFish(data) {
+    state.fish = [];
+    var basins = (data.lakes || []).filter(function (l) {
+      return l.name === "芙蓉湖" && l.poly && l.poly.length >= 3;
+    });
+    if (!basins.length) basins = (data.lakes || []).slice(0, 1);
+
+    var rand = mulberry32(20261215);
+    var bodyGeo = new THREE.SphereGeometry(1, 8, 6);
+    bodyGeo.scale(0.078, 0.026, 0.036);
+    var tailGeo = new THREE.ConeGeometry(0.042, 0.085, 4);
+    tailGeo.rotateZ(Math.PI / 2);
+    tailGeo.translate(-0.035, 0, 0);
+
+    var FISH_COLORS = [0xff7a33, 0xffb347, 0xf2ead9, 0xe64f2c, 0xffd27a];
+    var mats = FISH_COLORS.map(function (c) {
+      return new THREE.MeshStandardMaterial({
+        color: c,
+        roughness: 0.42,
+        metalness: 0.08,
+        emissive: new THREE.Color(c),
+        emissiveIntensity: 0.42
+      });
+    });
+
+    var fishGroup = new THREE.Group();
+    fishGroup.name = "fish";
+
+    basins.forEach(function (l, bi) {
+      var poly = l.poly;
+      var minx = Infinity, maxx = -Infinity, minz = Infinity, maxz = -Infinity;
+      poly.forEach(function (p) {
+        if (p[0] < minx) minx = p[0];
+        if (p[0] > maxx) maxx = p[0];
+        if (p[1] < minz) minz = p[1];
+        if (p[1] > maxz) maxz = p[1];
+      });
+      var target = bi === 0 ? 12 : 7;
+      var made = 0;
+      var tries = 0;
+      while (made < target && tries < 320) {
+        tries++;
+        var cx = minx + rand() * (maxx - minx);
+        var cz = minz + rand() * (maxz - minz);
+        if (!pointInPoly(cx, cz, poly)) continue;
+        var edgeC = distanceToPolygonEdge(cx, cz, poly);
+        if (edgeC < 1.6) continue;
+
+        var maxR = Math.min(edgeC * 0.72, 5.5);
+        var rx = 0.7 + rand() * maxR * 0.72;
+        var rz = 0.6 + rand() * Math.min(maxR * 0.62, 3.4);
+
+        var valid = true;
+        var maxBed = -Infinity;
+        for (var k = 0; k < 20; k++) {
+          var a = k / 20 * Math.PI * 2;
+          var sx = cx + Math.cos(a) * rx;
+          var sz = cz + Math.sin(a) * rz;
+          if (!pointInPoly(sx, sz, poly)) { valid = false; break; }
+          var ed = distanceToPolygonEdge(sx, sz, poly);
+          if (ed < 0.65) { valid = false; break; }
+          var bed = lakeBedHeight(sx, sz, ed);
+          if (bed > maxBed) maxBed = bed;
+        }
+        if (!valid) continue;
+
+        var fy = LAKE_WATER_Y - 0.05 - rand() * 0.08;
+        if (fy < maxBed + 0.14) continue;
+
+        var ci = Math.floor(rand() * mats.length);
+        var fish = new THREE.Group();
+        var body = new THREE.Mesh(bodyGeo, mats[ci]);
+        var tail = new THREE.Mesh(tailGeo, mats[ci]);
+        tail.position.x = -0.075;
+        fish.add(body);
+        fish.add(tail);
+        fish.scale.setScalar(0.8 + rand() * 0.5);
+        fishGroup.add(fish);
+
+        state.fish.push({
+          group: fish,
+          tail: tail,
+          cx: cx, cz: cz,
+          rx: rx, rz: rz,
+          y: fy,
+          speed: (0.22 + rand() * 0.18) * (rand() < 0.5 ? -1 : 1),
+          phase: rand() * Math.PI * 2
+        });
+        made++;
+      }
+    });
+
+    state.scene.add(fishGroup);
+  }
+
+  function updateFish(t) {
+    var list = state.fish;
+    if (!list || !list.length) return;
+    for (var i = 0; i < list.length; i++) {
+      var f = list[i];
+      var ang = f.phase + t * f.speed;
+      var x = f.cx + Math.cos(ang) * f.rx;
+      var z = f.cz + Math.sin(ang) * f.rz;
+      var dx = -Math.sin(ang) * f.rx * f.speed;
+      var dz = Math.cos(ang) * f.rz * f.speed;
+      f.group.position.set(x, f.y + Math.sin(t * 1.6 + f.phase) * 0.012, z);
+      f.group.rotation.y = Math.atan2(-dz, dx);
+      f.tail.rotation.y = Math.sin(t * 8.0 + f.phase) * 0.55;
+    }
+  }
+
+  /* ---------------- 黑天鹅（芙蓉湖，3 只） ---------------- */
+  function buildSwans(data) {
+    state.swans = [];
+    var basins = (data.lakes || []).filter(function (l) {
+      return l.name === "芙蓉湖" && l.poly && l.poly.length >= 3;
+    });
+    if (!basins.length) return;
+
+    var rand = mulberry32(20261216);
+    var blackMat = new THREE.MeshStandardMaterial({
+      color: 0x20272b, roughness: 0.7, metalness: 0.08,
+      emissive: new THREE.Color(0x0a0d0f), emissiveIntensity: 0.5
+    });
+    var wingMat = new THREE.MeshStandardMaterial({
+      color: 0x2b3439, roughness: 0.78, metalness: 0.05,
+      emissive: new THREE.Color(0x0c1114), emissiveIntensity: 0.4
+    });
+    var beakMat = new THREE.MeshStandardMaterial({
+      color: 0xef5a2c, roughness: 0.45, metalness: 0.05,
+      emissive: new THREE.Color(0x8a220e), emissiveIntensity: 0.6
+    });
+    var beakTipMat = new THREE.MeshStandardMaterial({
+      color: 0xf4efe4, roughness: 0.5, metalness: 0.05
+    });
+    var patchMat = new THREE.MeshStandardMaterial({
+      color: 0xf4f7f4, roughness: 0.6, metalness: 0.02,
+      emissive: new THREE.Color(0x777f7a), emissiveIntensity: 0.5
+    });
+
+    function makeSwan() {
+      var g = new THREE.Group();
+      // body, slightly below the surface line so it looks like it floats
+      var body = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), blackMat);
+      body.scale.set(0.19, 0.075, 0.105);
+      body.position.y = 0.025;
+      g.add(body);
+
+      // folded wing on the back
+      var wing = new THREE.Mesh(new THREE.SphereGeometry(1, 9, 6), wingMat);
+      wing.scale.set(0.13, 0.05, 0.085);
+      wing.position.set(-0.03, 0.065, 0);
+      g.add(wing);
+
+      // 黑天鹅翅上的白色飞羽斑（便于从水面识别）
+      var patch = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 6), patchMat);
+      patch.scale.set(0.11, 0.028, 0.072);
+      patch.position.set(-0.06, 0.095, 0);
+      g.add(patch);
+
+      // 水面轻微圆形尾波，帮助辨认天鹅位置
+      var wake = new THREE.Mesh(
+        new THREE.RingGeometry(0.2, 0.27, 24),
+        new THREE.MeshBasicMaterial({
+          color: 0xcfeeff, transparent: true, opacity: 0.22,
+          side: THREE.DoubleSide, depthWrite: false
+        })
+      );
+      wake.rotation.x = -Math.PI / 2;
+      wake.position.y = 0.016;
+      wake.scale.set(1.35, 1.0, 1);
+      g.add(wake);
+
+      // tail feathers
+      var tail = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.12, 5), blackMat);
+      tail.rotation.z = Math.PI / 2;
+      tail.position.set(-0.19, 0.045, 0);
+      g.add(tail);
+
+      // S-curved neck
+      var neckPts = [
+        new THREE.Vector3(0.10, 0.045, 0),
+        new THREE.Vector3(0.155, 0.12, 0),
+        new THREE.Vector3(0.165, 0.215, 0),
+        new THREE.Vector3(0.14, 0.30, 0)
+      ];
+      var curve = new THREE.CatmullRomCurve3(neckPts);
+      var neck = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.021, 5, false), blackMat);
+      g.add(neck);
+
+      var head = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 6), blackMat);
+      head.position.set(0.135, 0.31, 0);
+      g.add(head);
+
+      var beak = new THREE.Mesh(new THREE.ConeGeometry(0.025, 0.095, 5), beakMat);
+      beak.rotation.z = -Math.PI / 2;
+      beak.position.set(0.195, 0.30, 0);
+      g.add(beak);
+
+      var tip = new THREE.Mesh(new THREE.ConeGeometry(0.013, 0.03, 5), beakTipMat);
+      tip.rotation.z = -Math.PI / 2;
+      tip.position.set(0.236, 0.298, 0);
+      g.add(tip);
+
+      g.scale.setScalar(1.9);
+      return { group: g, tail: tail };
+    }
+
+    var group = new THREE.Group();
+    group.name = "swans";
+
+    // 2 on the west (main) lake, 1 on the east lake
+    var plans = [
+      { basin: 0, phase: 0.4, rx: 4.2, rz: 2.6, speed: 0.085 },
+      { basin: 0, phase: 2.7, rx: 5.0, rz: 2.2, speed: -0.07 },
+      { basin: 1, phase: 1.2, rx: 3.6, rz: 2.4, speed: 0.065 }
+    ];
+
+    plans.forEach(function (plan) {
+      var l = basins[Math.min(plan.basin, basins.length - 1)];
+      if (!l) return;
+      var poly = l.poly;
+      var cx = l.x, cz = l.z;
+      // nudge the center if it is too close to the shore
+      var edge = distanceToPolygonEdge(cx, cz, poly);
+      if (edge < 1.4) {
+        var minx = Infinity, maxx = -Infinity, minz = Infinity, maxz = -Infinity;
+        poly.forEach(function (p) {
+          if (p[0] < minx) minx = p[0];
+          if (p[0] > maxx) maxx = p[0];
+          if (p[1] < minz) minz = p[1];
+          if (p[1] > maxz) maxz = p[1];
+        });
+        for (var tries = 0; tries < 120; tries++) {
+          var px = minx + rand() * (maxx - minx);
+          var pz = minz + rand() * (maxz - minz);
+          var pe = distanceToPolygonEdge(px, pz, poly);
+          if (pointInPoly(px, pz, poly) && pe > 2.2) { cx = px; cz = pz; break; }
+        }
+      }
+      // keep the swim loop inside the lake polygon
+      var rx = plan.rx, rz = plan.rz;
+      for (var shrink = 0; shrink < 8; shrink++) {
+        var ok = true;
+        for (var k = 0; k < 24; k++) {
+          var a = k / 24 * Math.PI * 2;
+          var sx = cx + Math.cos(a) * rx;
+          var sz = cz + Math.sin(a) * rz;
+          if (!pointInPoly(sx, sz, poly) || distanceToPolygonEdge(sx, sz, poly) < 0.8) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) break;
+        rx *= 0.82;
+        rz *= 0.82;
+      }
+
+      var swan = makeSwan();
+      group.add(swan.group);
+      state.swans.push({
+        group: swan.group,
+        tail: swan.tail,
+        cx: cx, cz: cz,
+        rx: rx, rz: rz,
+        speed: plan.speed,
+        phase: plan.phase,
+        y: LAKE_WATER_Y + 0.005
+      });
+    });
+
+    state.scene.add(group);
+  }
+
+  function updateSwans(t) {
+    var list = state.swans;
+    if (!list || !list.length) return;
+    for (var i = 0; i < list.length; i++) {
+      var s = list[i];
+      var ang = s.phase + t * s.speed;
+      var x = s.cx + Math.cos(ang) * s.rx;
+      var z = s.cz + Math.sin(ang) * s.rz;
+      var dx = -Math.sin(ang) * s.rx * s.speed;
+      var dz = Math.cos(ang) * s.rz * s.speed;
+      s.group.position.set(x, s.y + Math.sin(t * 1.1 + s.phase) * 0.012, z);
+      s.group.rotation.y = Math.atan2(-dz, dx) + Math.sin(t * 0.9 + s.phase) * 0.08;
+      s.tail.rotation.z = Math.PI / 2 + Math.sin(t * 2.2 + s.phase) * 0.12;
+    }
+  }
+
+  /* ---------------- 地貌高程（真实 DEM 生成的低多边形沙盘地形） ---------------- */
+  function terrainHeightAt(x, z) {
+    var t = window.TERRAIN;
+    if (!t || !t.h) return 0;
+    var fx = (x - t.x0) / t.step;
+    var fz = (z - t.z0) / t.step;
+    if (fx < 0 || fz < 0 || fx > t.cols - 1 || fz > t.rows - 1) return 0;
+    var ix = Math.floor(fx);
+    var iz = Math.floor(fz);
+    var tx = fx - ix;
+    var tz = fz - iz;
+    var ix1 = Math.min(t.cols - 1, ix + 1);
+    var iz1 = Math.min(t.rows - 1, iz + 1);
+    var h = t.h;
+    var a = h[iz * t.cols + ix];
+    var b = h[iz * t.cols + ix1];
+    var c = h[iz1 * t.cols + ix];
+    var d = h[iz1 * t.cols + ix1];
+    return (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz;
+  }
+
+  function terrainForestAt(x, z) {
+    var t = window.TERRAIN;
+    if (!t || !t.f) return 0;
+    var fx = (x - t.x0) / t.step;
+    var fz = (z - t.z0) / t.step;
+    if (fx < 0 || fz < 0 || fx > t.cols - 1 || fz > t.rows - 1) return 0;
+    var ix = Math.floor(fx);
+    var iz = Math.floor(fz);
+    var tx = fx - ix;
+    var tz = fz - iz;
+    var ix1 = Math.min(t.cols - 1, ix + 1);
+    var iz1 = Math.min(t.rows - 1, iz + 1);
+    var f = t.f;
+    var a = f[iz * t.cols + ix];
+    var b = f[iz * t.cols + ix1];
+    var c = f[iz1 * t.cols + ix];
+    var d = f[iz1 * t.cols + ix1];
+    return ((a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz) / 255.0;
+  }
+
+  function buildTerrainMesh() {
+    var t = window.TERRAIN;
+    if (!t || !t.h) return;
+    var cols = t.cols;
+    var rows = t.rows;
+    var step = t.step;
+    var x0 = t.x0;
+    var z0 = t.z0;
+    var h = t.h;
+
+    var cValley = new THREE.Color(0x0b2a1d);
+    var cForest = new THREE.Color(0x14492b);
+    var cHigh = new THREE.Color(0x236b43);
+    var cRidge = new THREE.Color(0x5f8a6c);
+    var cRock = new THREE.Color(0x515d54);
+    var cCanopy = new THREE.Color(0x186b3a);
+    var tmp = new THREE.Color();
+
+    function colorAt(hh, x, z) {
+      var n = smoothNoise2(x * 0.11 + 4.1, z * 0.11 - 2.3);
+      var n2 = smoothNoise2(x * 0.45 - 8.0, z * 0.45 + 3.6);
+      var t1 = Math.min(1, hh / 5.0);
+      var t2 = Math.min(1, Math.max(0, (hh - 5.0) / 11.0));
+      tmp.copy(cValley).lerp(cForest, t1);
+      tmp.lerp(cHigh, t2);
+      tmp.lerp(cRidge, smoothstepJS(0.72, 1.0, hh / 22.0) * 0.5);
+      // Continuous forest canopy colour from the OSM woodland mask:
+      // large contiguous green patches instead of scattered tree dots.
+      var forest = terrainForestAt(x, z);
+      tmp.lerp(cCanopy, smoothstepJS(0.18, 0.72, forest) * 0.86);
+      // Steep slopes read as rocky / exposed faces.
+      var sx = terrainHeightAt(x + 2, z) - terrainHeightAt(x - 2, z);
+      var sz = terrainHeightAt(x, z + 2) - terrainHeightAt(x, z - 2);
+      var slope = Math.hypot(sx, sz) / 4.0;
+      tmp.lerp(cRock, smoothstepJS(0.42, 1.05, slope) * 0.68);
+      var k = 0.74 + n * 0.26 + (n2 - 0.5) * 0.08;
+      tmp.multiplyScalar(k);
+      return tmp;
+    }
+
+    var positions = [];
+    var colors = [];
+    var contourPositions = [];
+
+    function pushVertex(x, y, z) {
+      positions.push(x, y, z);
+      var c = colorAt(y, x, z);
+      colors.push(c.r, c.g, c.b);
+    }
+
+    function contourCross(x1, z1, v1, x2, z2, v2, level, out) {
+      if ((v1 < level) === (v2 < level)) return;
+      var t = (level - v1) / (v2 - v1);
+      out.push(x1 + (x2 - x1) * t, z1 + (z2 - z1) * t);
+    }
+
+    for (var iz = 0; iz < rows - 1; iz++) {
+      var za = z0 + iz * step;
+      var zb = z0 + (iz + 1) * step;
+      for (var ix = 0; ix < cols - 1; ix++) {
+        var xa = x0 + ix * step;
+        var xb = x0 + (ix + 1) * step;
+        var hA = h[iz * cols + ix];
+        var hB = h[iz * cols + ix + 1];
+        var hC = h[(iz + 1) * cols + ix];
+        var hD = h[(iz + 1) * cols + ix + 1];
+        // triangle A-C-B (normal up)
+        if (hA > 0.02 || hB > 0.02 || hC > 0.02) {
+          pushVertex(xa, hA, za);
+          pushVertex(xa, hC, zb);
+          pushVertex(xb, hB, za);
+        }
+        // triangle B-C-D (normal up)
+        if (hB > 0.02 || hC > 0.02 || hD > 0.02) {
+          pushVertex(xb, hB, za);
+          pushVertex(xa, hC, zb);
+          pushVertex(xb, hD, zb);
+        }
+
+        var cellMax = Math.max(hA, hB, hC, hD);
+        if (cellMax > 1.6) {
+          for (var level = 2.0; level <= cellMax; level += 2.0) {
+            var pts = [];
+            contourCross(xa, za, hA, xb, za, hB, level, pts);
+            contourCross(xb, za, hB, xb, zb, hD, level, pts);
+            contourCross(xb, zb, hD, xa, zb, hC, level, pts);
+            contourCross(xa, zb, hC, xa, za, hA, level, pts);
+            if (pts.length >= 4) {
+              contourPositions.push(pts[0], level + 0.03, pts[1], pts[2], level + 0.03, pts[3]);
+              if (pts.length >= 8) {
+                contourPositions.push(pts[4], level + 0.03, pts[5], pts[6], level + 0.03, pts[7]);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (!positions.length) return;
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+
+    var mesh = new THREE.Mesh(
+      geo,
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.95,
+        metalness: 0.04,
+        side: THREE.DoubleSide,
+        flatShading: true,
+        emissive: new THREE.Color(0x041618),
+        emissiveIntensity: 0.25
+      })
+    );
+    mesh.name = "terrain";
+    mesh.renderOrder = -3;
+    state.scene.add(mesh);
+    state.terrainMesh = mesh;
+
+    if (contourPositions.length) {
+      var cGeo = new THREE.BufferGeometry();
+      cGeo.setAttribute("position", new THREE.Float32BufferAttribute(contourPositions, 3));
+      var contours = new THREE.LineSegments(
+        cGeo,
+        new THREE.LineBasicMaterial({
+          color: 0x72cfa6,
+          transparent: true,
+          opacity: 0.22,
+          depthWrite: false
+        })
+      );
+      contours.name = "terrain-contours";
+      contours.renderOrder = -2;
+      state.scene.add(contours);
+    }
+  }
+
+  /* ---------------- 绿地 / 植被底色 ---------------- */
+  var GREEN_COLORS = {
+    forest: 0x165a34,
+    garden: 0x1c663a,
+    grass: 0x1a6a3b,
+    orchard: 0x206d3d,
+    flower: 0x2a603f,
+    park: 0x185e39
+  };
+
+  function buildGreenPatches(greens) {
+    (greens || []).forEach(function (g) {
+      if (!g.poly || g.poly.length < 3) return;
+      var mat = new THREE.MeshStandardMaterial({
+        color: GREEN_COLORS[g.kind] || GREEN_COLORS.grass,
+        roughness: 1,
+        metalness: 0,
+        transparent: true,
+        opacity: g.kind === "flower" ? 0.85 : 0.8,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        emissive: new THREE.Color(0x061c18),
+        emissiveIntensity: 0.35
+      });
+      var patch = new THREE.Mesh(new THREE.ShapeGeometry(makeShape(g.poly)), mat);
+      patch.rotation.x = -Math.PI / 2;
+      patch.position.y = 0.026;
+      patch.renderOrder = -1;
+      state.scene.add(patch);
+    });
+  }
+
+  /* ---------------- 运动场 / 球场细节 ---------------- */
+  function orientedRect(poly) {
+    var cx = 0, cz = 0;
+    poly.forEach(function (p) { cx += p[0]; cz += p[1]; });
+    cx /= poly.length;
+    cz /= poly.length;
+    var sxx = 0, sxz = 0, szz = 0;
+    poly.forEach(function (p) {
+      var dx = p[0] - cx, dz = p[1] - cz;
+      sxx += dx * dx; sxz += dx * dz; szz += dz * dz;
+    });
+    var angle = 0.5 * Math.atan2(2 * sxz, sxx - szz);
+    function measure(a) {
+      var ex = Math.cos(a), ez = Math.sin(a);
+      var fx = -ez, fz = ex;
+      var umin = Infinity, umax = -Infinity, vmin = Infinity, vmax = -Infinity;
+      poly.forEach(function (p) {
+        var dx = p[0] - cx, dz = p[1] - cz;
+        var u = dx * ex + dz * ez;
+        var v = dx * fx + dz * fz;
+        if (u < umin) umin = u;
+        if (u > umax) umax = u;
+        if (v < vmin) vmin = v;
+        if (v > vmax) vmax = v;
+      });
+      var midu = (umin + umax) / 2;
+      var midv = (vmin + vmax) / 2;
+      return {
+        cx: cx + ex * midu + fx * midv,
+        cz: cz + ez * midu + fz * midv,
+        eL: [ex, ez], eW: [fx, fz],
+        L: umax - umin, W: vmax - vmin,
+        yaw: Math.atan2(-ez, ex)
+      };
+    }
+    var box = measure(angle);
+    if (box.W > box.L) box = measure(angle + Math.PI / 2);
+    return box;
+  }
+
+  function bboxOf(poly) {
+    var minx = Infinity, maxx = -Infinity, minz = Infinity, maxz = -Infinity;
+    poly.forEach(function (p) {
+      if (p[0] < minx) minx = p[0];
+      if (p[0] > maxx) maxx = p[0];
+      if (p[1] < minz) minz = p[1];
+      if (p[1] > maxz) maxz = p[1];
+    });
+    return [minx, maxx, minz, maxz];
+  }
+
+  function boxToWorld(box, lx, lz) {
+    return [
+      box.cx + box.eL[0] * lx + box.eW[0] * lz,
+      box.cz + box.eL[1] * lx + box.eW[1] * lz
+    ];
+  }
+
+  function offsetClosedPoly(poly, dist) {
+    var n = poly.length;
+    var p0 = poly[0], p1 = poly[1];
+    var dx0 = p1[0] - p0[0], dz0 = p1[1] - p0[1];
+    var len0 = Math.hypot(dx0, dz0) || 1;
+    var tx = -dz0 / len0, tz = dx0 / len0;
+    var midx = (p0[0] + p1[0]) / 2 + tx * 0.03;
+    var midz = (p0[1] + p1[1]) / 2 + tz * 0.03;
+    var sign = pointInPoly(midx, midz, poly) ? -1 : 1;
+    var out = [];
+    for (var i = 0; i < n; i++) {
+      var prev = poly[(i - 1 + n) % n];
+      var cur = poly[i];
+      var next = poly[(i + 1) % n];
+      var d1x = cur[0] - prev[0], d1z = cur[1] - prev[1];
+      var l1 = Math.hypot(d1x, d1z) || 1;
+      var n1x = -d1z / l1 * sign, n1z = d1x / l1 * sign;
+      var d2x = next[0] - cur[0], d2z = next[1] - cur[1];
+      var l2 = Math.hypot(d2x, d2z) || 1;
+      var n2x = -d2z / l2 * sign, n2z = d2x / l2 * sign;
+      var mx = n1x + n2x, mz = n1z + n2z;
+      var ml = Math.hypot(mx, mz);
+      var ux, uz, scale;
+      if (ml < 1e-4) {
+        ux = n1x; uz = n1z; scale = dist;
+      } else {
+        ux = mx / ml; uz = mz / ml;
+        var cosHalf = ux * n1x + uz * n1z;
+        scale = dist / Math.max(0.4, cosHalf);
+        if (Math.abs(scale) > Math.abs(dist) * 2.4) scale = dist * 2.4;
+      }
+      out.push([cur[0] + ux * scale, cur[1] + uz * scale]);
+    }
+    return out;
+  }
+
+  function buildSports(data) {
+    var trackMat = new THREE.MeshStandardMaterial({
+      color: 0x9c4734, roughness: 0.9, side: THREE.DoubleSide,
+      transparent: true, opacity: 0.92,
+      emissive: new THREE.Color(0x3a120a), emissiveIntensity: 0.5
+    });
+    var pitchMat = new THREE.MeshStandardMaterial({
+      color: 0x1c6a3d, roughness: 1, side: THREE.DoubleSide,
+      transparent: true, opacity: 0.95,
+      emissive: new THREE.Color(0x06180f), emissiveIntensity: 0.35
+    });
+
+    var fieldLinePos = [];
+
+    function pushFieldLine(ax, az, bx, bz, y) {
+      fieldLinePos.push(ax, y, az, bx, y, bz);
+    }
+    function pushFieldLine3(ax, ay, az, bx, by, bz) {
+      fieldLinePos.push(ax, ay, az, bx, by, bz);
+    }
+
+    (data.fields || []).forEach(function (f) {
+      var edgeY = 0.062;
+      if (f.poly && f.poly.length >= 3) {
+        var track = new THREE.Mesh(new THREE.ShapeGeometry(makeShape(f.poly)), trackMat);
+        track.rotation.x = -Math.PI / 2;
+        track.position.y = 0.058;
+        state.scene.add(track);
+
+        var edgePts = f.poly.map(function (p) { return new THREE.Vector3(p[0], 0.071, p[1]); });
+        state.scene.add(new THREE.LineLoop(
+          new THREE.BufferGeometry().setFromPoints(edgePts),
+          new THREE.LineBasicMaterial({ color: 0xffc4a4, transparent: true, opacity: 0.6 })
+        ));
+
+        if (f.inner && f.inner.length >= 3) {
+          var innerPoly = new THREE.Mesh(new THREE.ShapeGeometry(makeShape(f.inner)), pitchMat);
+          innerPoly.rotation.x = -Math.PI / 2;
+          innerPoly.position.y = 0.064;
+          state.scene.add(innerPoly);
+
+          // 内场边缘 + 跑道分道线
+          var ob = bboxOf(f.poly);
+          var ib = bboxOf(f.inner);
+          var gapX = ((ob[1] - ob[0]) - (ib[1] - ib[0])) / 2;
+          var gapZ = ((ob[3] - ob[2]) - (ib[3] - ib[2])) / 2;
+          var trackW = Math.max(0.8, (gapX + gapZ) / 2);
+          var lanes = 8;
+          for (var ln = 0; ln <= lanes; ln++) {
+            var frac = ln / lanes;
+            var offPoly = ln === 0 ? f.inner : offsetClosedPoly(f.inner, trackW * frac * 0.985);
+            appendSegments(fieldLinePos, offPoly.map(function (p) { return [p[0], p[1]]; }), 0.073);
+          }
+        } else {
+          var inner = new THREE.Mesh(new THREE.CircleGeometry(0.74, 48), pitchMat);
+          inner.rotation.x = -Math.PI / 2;
+          inner.scale.set(f.rx, f.rz, 1);
+          inner.position.set(f.x, 0.064, f.z);
+          state.scene.add(inner);
+        }
+      } else {
+        var innerEllipse = new THREE.Mesh(new THREE.CircleGeometry(0.74, 48), pitchMat);
+        innerEllipse.rotation.x = -Math.PI / 2;
+        innerEllipse.scale.set(f.rx, f.rz, 1);
+        innerEllipse.position.set(f.x, 0.06, f.z);
+        state.scene.add(innerEllipse);
+        var ring = new THREE.Mesh(new THREE.RingGeometry(0.74, 1, 48), trackMat);
+        ring.rotation.x = -Math.PI / 2;
+        ring.scale.set(f.rx, f.rz, 1);
+        ring.position.set(f.x, 0.065, f.z);
+        state.scene.add(ring);
+      }
+    });
+
+    // 足球场标线
+    (data.fields || []).forEach(function (f) {
+      if (!f.poly || !f.inner || f.inner.length < 3) return;
+      var ib = bboxOf(f.inner);
+      var cx = (ib[0] + ib[1]) / 2;
+      var cz = (ib[2] + ib[3]) / 2;
+      var extentX = ib[1] - ib[0];
+      var extentZ = ib[3] - ib[2];
+      var longZ = extentZ >= extentX;
+      var longExtent = longZ ? extentZ : extentX;
+      var shortExtent = longZ ? extentX : extentZ;
+      var scale = Math.min((longExtent - 1.4) / 15.79, (shortExtent - 0.7) / 10.23, 1.0);
+      if (scale <= 0.3) return;
+      var L = 105 * scale;   // scene units per meter along the pitch
+      var W = 68 * scale;
+      var y = 0.074;
+      function pt(sx, sl) {
+        // sx: across width, sl: along length
+        return longZ ? [cx + sx, cz + sl] : [cx + sl, cz + sx];
+      }
+      function ln(sx1, sl1, sx2, sl2) {
+        var a = pt(sx1, sl1), b = pt(sx2, sl2);
+        pushFieldLine(a[0], a[1], b[0], b[1], y);
+      }
+      var hw = W / 2, hl = L / 2;
+      ln(-hw, -hl, hw, -hl); ln(-hw, hl, hw, hl);
+      ln(-hw, -hl, -hw, hl); ln(hw, -hl, hw, hl);
+      ln(-hw, 0, hw, 0);
+      // center circle
+      var centerR = 9.15 * scale;
+      var prevC = null;
+      for (var ci = 0; ci <= 28; ci++) {
+        var ang = ci / 28 * Math.PI * 2;
+        var sx = Math.cos(ang) * centerR, sl = Math.sin(ang) * centerR;
+        var cp = pt(sx, sl);
+        if (prevC) pushFieldLine(prevC[0], prevC[1], cp[0], cp[1], y);
+        prevC = cp;
+      }
+      // penalty & goal boxes + spots + arcs
+      var boxD = 16.5 * scale, boxHW = 20.15 * scale;
+      var goalD = 5.5 * scale, goalHW = 9.16 * scale;
+      var spotD = 11 * scale;
+      [1, -1].forEach(function (s) {
+        var goalLine = s * hl;
+        var boxLine = s * (hl - boxD);
+        var goalLine2 = s * (hl - goalD);
+        ln(-boxHW, goalLine, -boxHW, boxLine);
+        ln(boxHW, goalLine, boxHW, boxLine);
+        ln(-boxHW, boxLine, boxHW, boxLine);
+        ln(-goalHW, goalLine, -goalHW, goalLine2);
+        ln(goalHW, goalLine, goalHW, goalLine2);
+        ln(-goalHW, goalLine2, goalHW, goalLine2);
+        var sp = pt(0, s * (hl - spotD));
+        var arcR = 9.15 * scale;
+        var latMax = Math.sqrt(Math.max(0, arcR * arcR - (boxD - spotD) * (boxD - spotD)));
+        var prevA = null;
+        for (var ai = 0; ai <= 12; ai++) {
+          var lat = -latMax + (latMax * 2) * ai / 12;
+          var lcoord = s * (hl - spotD) - s * Math.sqrt(Math.max(0, arcR * arcR - lat * lat));
+          var ap = pt(lat, lcoord);
+          if (prevA) pushFieldLine(prevA[0], prevA[1], ap[0], ap[1], y);
+          prevA = ap;
+        }
+        // 3D goal frame
+        var goalHWu = 3.66 * scale;
+        var goalH = 0.367;
+        var gA = pt(-goalHWu, s * hl), gB = pt(goalHWu, s * hl);
+        var gA2 = pt(-goalHWu, s * (hl - 0.9 * scale)), gB2 = pt(goalHWu, s * (hl - 0.9 * scale));
+        pushFieldLine3(gA[0], 0.066, gA[1], gA[0], 0.066 + goalH, gA[1]);
+        pushFieldLine3(gB[0], 0.066, gB[1], gB[0], 0.066 + goalH, gB[1]);
+        pushFieldLine3(gA[0], 0.066 + goalH, gA[1], gB[0], 0.066 + goalH, gB[1]);
+        pushFieldLine3(gA[0], 0.066 + goalH, gA[1], gA2[0], 0.066 + goalH, gA2[1]);
+        pushFieldLine3(gB[0], 0.066 + goalH, gB[1], gB2[0], 0.066 + goalH, gB2[1]);
+        pushFieldLine3(gA2[0], 0.066 + goalH, gA2[1], gB2[0], 0.066 + goalH, gB2[1]);
+      });
+    });
+
+    if (fieldLinePos.length) {
+      var fieldGeo = new THREE.BufferGeometry();
+      fieldGeo.setAttribute("position", new THREE.Float32BufferAttribute(fieldLinePos, 3));
+      var fieldLines = new THREE.LineSegments(
+        fieldGeo,
+        new THREE.LineBasicMaterial({ color: 0xf3f5ee, transparent: true, opacity: 0.68, depthWrite: false })
+      );
+      fieldLines.renderOrder = 4;
+      state.scene.add(fieldLines);
+    }
+
+    // ---------------- 球场 ----------------
+    var COURT_COLORS = {
+      basketball: 0x7b4132,
+      tennis: 0x1f6650,
+      volleyball: 0x2b5b76,
+      soccer: 0x1b5c37,
+      badminton: 0x31574c
+    };
+    var courtMats = {};
+    Object.keys(COURT_COLORS).forEach(function (sport) {
+      courtMats[sport] = new THREE.MeshStandardMaterial({
+        color: COURT_COLORS[sport], roughness: 0.9, transparent: true, opacity: 0.92,
+        depthWrite: false, side: THREE.DoubleSide,
+        emissive: new THREE.Color(COURT_COLORS[sport]), emissiveIntensity: 0.12
+      });
+    });
+
+    var courtLinePos = [];
+    var hoopPoles = [], hoopBoards = [], hoopRings = [];
+    var netBodies = [], netTapes = [];
+    var upQ = new THREE.Quaternion();
+    var tiltQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
+
+    function cLine(box, x1, z1, x2, z2) {
+      var a = boxToWorld(box, x1, z1);
+      var b = boxToWorld(box, x2, z2);
+      courtLinePos.push(a[0], 0.078, a[1], b[0], 0.078, b[1]);
+    }
+    function cRect(box, x0, z0, x1, z1) {
+      cLine(box, x0, z0, x1, z0);
+      cLine(box, x1, z0, x1, z1);
+      cLine(box, x1, z1, x0, z1);
+      cLine(box, x0, z1, x0, z0);
+    }
+    function cEllipse(box, cx, cz, rx, rz, seg) {
+      var prev = null;
+      for (var i = 0; i <= seg; i++) {
+        var a = i / seg * Math.PI * 2;
+        var px = cx + Math.cos(a) * rx;
+        var pz = cz + Math.sin(a) * rz;
+        var w = boxToWorld(box, px, pz);
+        if (prev) courtLinePos.push(prev[0], 0.078, prev[1], w[0], 0.078, w[1]);
+        prev = w;
+      }
+    }
+
+    function matAt(box, lx, ly, lz, yaw, scaleX, scaleY, scaleZ, extraQ) {
+      var w = boxToWorld(box, lx, lz);
+      var q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+      if (extraQ) q.multiply(extraQ);
+      return new THREE.Matrix4().compose(
+        new THREE.Vector3(w[0], ly, w[1]), q, new THREE.Vector3(scaleX, scaleY, scaleZ)
+      );
+    }
+
+    (data.courts || []).forEach(function (c) {
+      if (!c.poly || c.poly.length < 3) return;
+      var sport = c.sport || "basketball";
+      var mat = courtMats[sport] || courtMats.basketball;
+      var fill = new THREE.Mesh(new THREE.ShapeGeometry(makeShape(c.poly)), mat);
+      fill.rotation.x = -Math.PI / 2;
+      fill.position.y = 0.054;
+      state.scene.add(fill);
+
+      var box = orientedRect(c.poly);
+      var L = box.L, W = box.W;
+      var yaw = box.yaw;
+
+      if (sport === "basketball") {
+        var u = L / 28, v = W / 15;
+        var rectL = 13.9 * u, rectW = 7.4 * v;
+        cRect(box, -rectL, -rectW, rectL, rectW);
+        cLine(box, 0, -rectW, 0, rectW);
+        cEllipse(box, 0, 0, 1.8 * u, 1.8 * v, 24);
+        [1, -1].forEach(function (s) {
+          var ftX = s * (14 - 5.8) * u;
+          var baseX = s * 13.9 * u;
+          cLine(box, ftX, -2.45 * v, ftX, 2.45 * v);
+          cLine(box, ftX, -2.45 * v, baseX, -2.45 * v);
+          cLine(box, ftX, 2.45 * v, baseX, 2.45 * v);
+          cEllipse(box, ftX, 0, 1.8 * u, 1.8 * v, 20);
+          var hoopX = s * (14 - 1.575) * u;
+          var cornerZ = 6.6 * v;
+          var threeR = 6.75 * u;
+          var b = Math.asin(Math.min(1, (6.6 * v) / threeR));
+          var cornerX = (14 - 1.575) * u - Math.cos(b) * threeR;
+          cLine(box, s * 13.9 * u, -cornerZ, s * cornerX, -cornerZ);
+          cLine(box, s * 13.9 * u, cornerZ, s * cornerX, cornerZ);
+          var prevP = null;
+          for (var ai = 0; ai <= 16; ai++) {
+            var a = Math.PI - b + (2 * b) * ai / 16;
+            var px = s * (hoopX + Math.cos(a) * threeR);
+            var pz = Math.sin(a) * threeR;
+            var wp = boxToWorld(box, px, pz);
+            if (prevP) courtLinePos.push(prevP[0], 0.078, prevP[1], wp[0], 0.078, wp[1]);
+            prevP = wp;
+          }
+          // 3D hoop: pole + backboard + ring
+          var boardX = s * (14 - 1.2) * u;
+          var rimX = s * (14 - 1.575) * u;
+          hoopPoles.push(matAt(box, boardX + s * 0.05 * u, 0.054 + 0.23, 0, yaw, 1, 0.46, 1));
+          hoopBoards.push(matAt(box, boardX, 0.054 + 0.44, 0, yaw, 0.014, 0.16, 0.27));
+          hoopRings.push(matAt(box, rimX, 0.054 + 0.455, 0, yaw, 1, 1, 1, tiltQ));
+        });
+      } else if (sport === "tennis") {
+        var ut = L / 23.77, vt = W / 10.97;
+        var hl = 11.82 * ut, hw = 5.38 * vt;
+        cRect(box, -hl, -hw, hl, hw);
+        var sg = 4.115 * vt;
+        cLine(box, -hl, -sg, hl, -sg);
+        cLine(box, -hl, sg, hl, sg);
+        var sv = 6.4 * ut;
+        cLine(box, -sv, -sg, -sv, sg);
+        cLine(box, sv, -sg, sv, sg);
+        cLine(box, -sv, 0, sv, 0);
+        cLine(box, 0, -hw, 0, hw);
+        cLine(box, -hl, -0.12 * vt, -hl, 0.12 * vt);
+        cLine(box, hl, -0.12 * vt, hl, 0.12 * vt);
+        var netH = 0.9 / METERS_PER_UNIT;
+        var netW = W - 0.18;
+        netBodies.push(matAt(box, 0, 0.058 + netH / 2, 0, yaw, 0.016, netH, netW));
+        netTapes.push(matAt(box, 0, 0.058 + netH, 0, yaw, 0.024, 0.022, netW));
+      } else if (sport === "volleyball") {
+        var uv = L / 18, vv = W / 9;
+        var hlV = 8.9 * uv, hwV = 4.42 * vv;
+        cRect(box, -hlV, -hwV, hlV, hwV);
+        cLine(box, 0, -hwV, 0, hwV);
+        cLine(box, -3 * uv, -hwV, -3 * uv, hwV);
+        cLine(box, 3 * uv, -hwV, 3 * uv, hwV);
+        var netVH = 2.43 / METERS_PER_UNIT;
+        var netVW = W - 0.3;
+        netBodies.push(matAt(box, 0, 0.058 + netVH / 2, 0, yaw, 0.016, netVH, netVW));
+        netTapes.push(matAt(box, 0, 0.058 + netVH, 0, yaw, 0.026, 0.022, netVW));
+      } else if (sport === "soccer") {
+        var rectLS = L / 2 - 0.08, rectWS = W / 2 - 0.08;
+        cRect(box, -rectLS, -rectWS, rectLS, rectWS);
+        cLine(box, 0, -rectWS, 0, rectWS);
+        cEllipse(box, 0, 0, rectWS * 0.28, rectWS * 0.28, 18);
+        [1, -1].forEach(function (s) {
+          var bx = s * (L / 2 - Math.min(0.32, L * 0.16));
+          var bw = rectWS * 0.52;
+          cLine(box, bx, -bw, bx, bw);
+        });
+      }
+    });
+
+    if (courtLinePos.length) {
+      var cGeo = new THREE.BufferGeometry();
+      cGeo.setAttribute("position", new THREE.Float32BufferAttribute(courtLinePos, 3));
+      var cLines = new THREE.LineSegments(
+        cGeo,
+        new THREE.LineBasicMaterial({ color: 0xf4f4ea, transparent: true, opacity: 0.78, depthWrite: false })
+      );
+      cLines.renderOrder = 5;
+      state.scene.add(cLines);
+    }
+
+    // hoop / net 实例化渲染
+    if (hoopPoles.length) {
+      var poleGeo = new THREE.CylinderGeometry(0.014, 0.016, 1, 5);
+      var poleMesh = new THREE.InstancedMesh(
+        poleGeo,
+        new THREE.MeshStandardMaterial({ color: 0x343b3e, roughness: 0.6, metalness: 0.4 }),
+        hoopPoles.length
+      );
+      for (var hp = 0; hp < hoopPoles.length; hp++) poleMesh.setMatrixAt(hp, hoopPoles[hp]);
+      poleMesh.instanceMatrix.needsUpdate = true;
+      poleMesh.frustumCulled = false;
+      state.scene.add(poleMesh);
+
+      var boardMesh = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({ color: 0xe9efef, roughness: 0.5, metalness: 0.05 }),
+        hoopBoards.length
+      );
+      for (var hb = 0; hb < hoopBoards.length; hb++) boardMesh.setMatrixAt(hb, hoopBoards[hb]);
+      boardMesh.instanceMatrix.needsUpdate = true;
+      boardMesh.frustumCulled = false;
+      state.scene.add(boardMesh);
+
+      var ringMesh = new THREE.InstancedMesh(
+        new THREE.TorusGeometry(0.036, 0.008, 4, 10),
+        new THREE.MeshStandardMaterial({
+          color: 0xff7a33, roughness: 0.4, metalness: 0.3,
+          emissive: new THREE.Color(0x6a2a0c), emissiveIntensity: 0.5
+        }),
+        hoopRings.length
+      );
+      for (var hr = 0; hr < hoopRings.length; hr++) ringMesh.setMatrixAt(hr, hoopRings[hr]);
+      ringMesh.instanceMatrix.needsUpdate = true;
+      ringMesh.frustumCulled = false;
+      state.scene.add(ringMesh);
+    }
+    if (netBodies.length) {
+      var netMesh = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({
+          color: 0x1a2528, roughness: 0.8, transparent: true, opacity: 0.72, depthWrite: false
+        }),
+        netBodies.length
+      );
+      for (var nb = 0; nb < netBodies.length; nb++) netMesh.setMatrixAt(nb, netBodies[nb]);
+      netMesh.instanceMatrix.needsUpdate = true;
+      netMesh.frustumCulled = false;
+      netMesh.renderOrder = 3;
+      state.scene.add(netMesh);
+
+      var tapeMesh = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({
+          color: 0xf2f4ee, roughness: 0.6, emissive: new THREE.Color(0x555a55), emissiveIntensity: 0.3
+        }),
+        netTapes.length
+      );
+      for (var nt = 0; nt < netTapes.length; nt++) tapeMesh.setMatrixAt(nt, netTapes[nt]);
+      tapeMesh.instanceMatrix.needsUpdate = true;
+      tapeMesh.frustumCulled = false;
+      tapeMesh.renderOrder = 4;
+      state.scene.add(tapeMesh);
+    }
+  }
+
+  /* ---------------- 小巨蛋：半椭圆穹顶建筑 ---------------- */
+  function buildXiaoJudan(b, hUnits) {
+    var lakes = (window.CAMPUS && window.CAMPUS.lakes) || [];
+    var target = null;
+    for (var li = 0; li < lakes.length; li++) {
+      if (lakes[li].name === "芙蓉湖" && li > 0) { target = lakes[li]; break; }
+    }
+    if (!target) target = { x: 60.4, z: 40.9 };
+    var baseX = b.x, baseZ = b.z;
+    var dx = target.x - baseX, dz = target.z - baseZ;
+    var dl = Math.hypot(dx, dz) || 1;
+    dx /= dl; dz /= dl;
+    var eB = [dx, dz];          // 朝向湖面的半椭圆鼓出方向
+    var eC = [-dz, dx];         // 弦（平直背面）方向
+    var rx = 3.2;              // 弦向半轴（约 21m）
+    var rz = 3.0;              // 鼓出方向半轴（约 20m）
+    var cx = baseX - eB[0] * 0.15;
+    var cz = baseZ - eB[1] * 0.15;
+    var baseH = 0.45;
+    var roofH = Math.max(1.2, hUnits - baseH + 0.1);
+    var segs = 28;
+
+    function localPoint(theta, t) {
+      var X = rx * Math.cos(theta) * t;
+      var Z = rz * Math.sin(theta) * t;
+      return [cx + eC[0] * X + eB[0] * Z, cz + eC[1] * X + eB[1] * Z];
+    }
+    function domeY(t) {
+      return baseH + roofH * Math.sqrt(Math.max(0, 1 - t * t));
+    }
+    function domePoint(theta, t) {
+      var p = localPoint(theta, t);
+      return [p[0], domeY(t), p[1]];
+    }
+
+    var wallBase = new THREE.Color(0xd2cabd);
+    var roofDark = new THREE.Color(0x8a2418);
+    var roofLight = new THREE.Color(0xb4432c);
+    var faceCol = new THREE.Color(0x708891);
+    var positions = [];
+    var colors = [];
+
+    function pushVert(p, c) {
+      positions.push(p[0], p[1], p[2]);
+      colors.push(c.r, c.g, c.b);
+    }
+    function pushTri(p1, p2, p3, c1, c2, c3) {
+      pushVert(p1, c1); pushVert(p2, c2); pushVert(p3, c3);
+    }
+    function pushQuad(p1, p2, p3, p4, c1, c2, c3, c4) {
+      pushTri(p1, p2, p3, c1, c2, c3);
+      pushTri(p1, p3, p4, c1, c3, c4);
+    }
+
+    // 1) 基座外墙（半椭圆边界一周，含背面弦墙）
+    var ring = [];
+    for (var s = 0; s <= segs; s++) ring.push(localPoint(Math.PI * s / segs, 1));
+    for (var i = 0; i < ring.length; i++) {
+      var a = ring[i];
+      var nb = ring[(i + 1) % ring.length];
+      var a0 = [a[0], 0.004, a[1]], a1 = [a[0], baseH, a[1]];
+      var b0 = [nb[0], 0.004, nb[1]], b1 = [nb[0], baseH, nb[1]];
+      var shade = 0.88 + 0.12 * smoothNoise2(a[0] * 0.7 + 1.3, a[1] * 0.7 - 2.1);
+      var wc = wallBase.clone().multiplyScalar(shade);
+      pushQuad(a0, b0, b1, a1, wc, wc, wc, wc);
+    }
+
+    // 2) 半椭球穹顶屋面
+    var ringsN = 8;
+    var centerP = domePoint(0, 0);
+    var centerC = roofLight.clone();
+    for (var ti = 0; ti < segs; ti++) {
+      var th1 = Math.PI * ti / segs;
+      var th2 = Math.PI * (ti + 1) / segs;
+      var p1 = domePoint(th1, 1 / ringsN);
+      var p2 = domePoint(th2, 1 / ringsN);
+      var cEdge = roofDark.clone().lerp(roofLight, 1 - 1 / ringsN);
+      pushTri(centerP, p1, p2, centerC, cEdge, cEdge);
+    }
+    for (var rj = 1; rj < ringsN; rj++) {
+      var t0 = rj / ringsN;
+      var t1 = (rj + 1) / ringsN;
+      var c0 = roofDark.clone().lerp(roofLight, 1 - t0);
+      var c1 = roofDark.clone().lerp(roofLight, 1 - t1);
+      for (var si = 0; si < segs; si++) {
+        var aTh = Math.PI * si / segs;
+        var bTh = Math.PI * (si + 1) / segs;
+        var q1 = domePoint(aTh, t0);
+        var q2 = domePoint(bTh, t0);
+        var q3 = domePoint(bTh, t1);
+        var q4 = domePoint(aTh, t1);
+        pushQuad(q1, q2, q3, q4, c0, c0, c1, c1);
+      }
+    }
+
+    // 3) 平直背面的半椭圆端面（朝广场一侧）
+    var faceShape = new THREE.Shape();
+    faceShape.moveTo(-rx, 0);
+    faceShape.lineTo(rx, 0);
+    faceShape.lineTo(rx, baseH);
+    for (var fk = 0; fk <= 24; fk++) {
+      var th = Math.PI * fk / 24;
+      faceShape.lineTo(rx * Math.cos(th), baseH + roofH * Math.sin(th));
+    }
+    faceShape.closePath();
+    var faceGeo = new THREE.ShapeGeometry(faceShape);
+    var fpos = faceGeo.getAttribute("position");
+    for (var fi = 0; fi < fpos.count; fi++) {
+      var lx = fpos.getX(fi);
+      var ly = fpos.getY(fi);
+      var wx = cx + eC[0] * lx;
+      var wz = cz + eC[1] * lx;
+      pushVert([wx, ly, wz], faceCol);
+    }
+
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+
+    var mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.82,
+      metalness: 0.03,
+      transparent: true,
+      opacity: 0.96,
+      depthWrite: true,
+      emissive: new THREE.Color(BASE_EMISSIVE),
+      emissiveIntensity: 0.15,
+      side: THREE.DoubleSide
+    });
+    var mesh = new THREE.Mesh(geo, mat);
+    mesh.userData.building = b;
+    state.scene.add(mesh);
+
+    // 轮廓线 / 肋线
+    var edgePts = [];
+    function addEdge(p, q) {
+      edgePts.push(new THREE.Vector3(p[0], p[1], p[2]), new THREE.Vector3(q[0], q[1], q[2]));
+    }
+    for (var ri = 0; ri < segs; ri++) {
+      var rA = localPoint(Math.PI * ri / segs, 1);
+      var rB = localPoint(Math.PI * (ri + 1) / segs, 1);
+      addEdge([rA[0], 0.012, rA[1]], [rB[0], 0.012, rB[1]]);
+      addEdge([rA[0], baseH + 0.006, rA[1]], [rB[0], baseH + 0.006, rB[1]]);
+    }
+    var chordA = localPoint(0, 1), chordB = localPoint(Math.PI, 1);
+    addEdge([chordA[0], 0.012, chordA[1]], [chordB[0], 0.012, chordB[1]]);
+    var apex = [cx, baseH + roofH, cz];
+    for (var rib = 0; rib <= 4; rib++) {
+      var ribTh = Math.PI * rib / 4;
+      var rp = localPoint(ribTh, 1);
+      addEdge(apex, [rp[0], baseH + 0.006, rp[1]]);
+    }
+    var prevArch = null;
+    for (var ai = 0; ai <= 24; ai++) {
+      var ath = Math.PI * ai / 24;
+      var ax = cx + eC[0] * (rx * Math.cos(ath));
+      var az = cz + eC[1] * (rx * Math.cos(ath));
+      var ay = baseH + roofH * Math.sin(ath);
+      if (prevArch) addEdge(prevArch, [ax, ay, az]);
+      prevArch = [ax, ay, az];
+    }
+    var edges = new THREE.LineSegments(
+      new THREE.BufferGeometry().setFromPoints(edgePts),
+      new THREE.LineBasicMaterial({ color: 0x9fd8e8, transparent: true, opacity: 0.55 })
+    );
+    mesh.add(edges);
+
+    // 半椭圆底面轮廓（用于楼板与包围盒）
+    var footPoly = [];
+    for (var fpI = 0; fpI <= segs; fpI++) {
+      var fpp = localPoint(Math.PI * fpI / segs, 1);
+      footPoly.push([fpp[0], fpp[1]]);
+    }
+    var floors = [];
+    var floorMat = new THREE.MeshStandardMaterial({
+      color: 0x9fc3c9,
+      roughness: 0.7,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.5,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+    var floorStep = 4 / METERS_PER_UNIT;
+    for (var fy = floorStep; fy < hUnits - 0.05; fy += floorStep) {
+      var slab = new THREE.Mesh(new THREE.ShapeGeometry(makeShape(footPoly)), floorMat);
+      slab.rotation.x = -Math.PI / 2;
+      slab.position.y = fy;
+      state.scene.add(slab);
+      floors.push(slab);
+    }
+
+    // 更新锚点与包围盒（半椭圆质心距弦 4rz/(3π)）
+    var newX = cx + eB[0] * (4 * rz / (3 * Math.PI));
+    var newZ = cz + eB[1] * (4 * rz / (3 * Math.PI));
+    var xs = footPoly.map(function (p) { return p[0]; });
+    var zs = footPoly.map(function (p) { return p[1]; });
+    b.x = newX;
+    b.z = newZ;
+    b.w = Math.round((Math.max.apply(null, xs) - Math.min.apply(null, xs)) * 10) / 10;
+    b.d = Math.round((Math.max.apply(null, zs) - Math.min.apply(null, zs)) * 10) / 10;
+    b.desc = "芙蓉湖东岸的半椭圆形穹顶建筑，常举办演出和活动。";
+
+    var el = document.createElement("div");
+    el.className = "building-label";
+    el.textContent = b.name;
+    var label = new THREE.CSS2DObject(el);
+    label.position.set(b.x, hUnits + 1.2, b.z);
+    state.scene.add(label);
+
+    state.entries.push({
+      building: b,
+      mesh: mesh,
+      roof: null,
+      edges: edges,
+      floors: floors,
+      label: label,
+      footprint: true,
+      categoryVisible: true
+    });
   }
 
   /* ---------------- 建模 ---------------- */
   function build(data) {
-    // 道路
-    data.roads.forEach(function (r) {
-      var dx = r.x2 - r.x1;
-      var dz = r.z2 - r.z1;
-      var len = Math.sqrt(dx * dx + dz * dz);
+    // 地面按湖面挖孔，并重建网格线
+    cutGroundForLakes(data.lakes);
+    buildGrid(data.lakes);
 
-      var road = new THREE.Mesh(
-        new THREE.BoxGeometry(len, 0.12, r.width),
-        new THREE.MeshStandardMaterial({
-          color: 0x0d2a33,
-          roughness: 0.8,
-          metalness: 0.2,
-          transparent: true,
-          opacity: 0.65,
-          emissive: new THREE.Color(0x061a1f),
-          emissiveIntensity: 0.4
-        })
-      );
-      road.position.set((r.x1 + r.x2) / 2, 0.08, (r.z1 + r.z2) / 2);
-      road.rotation.y = -Math.atan2(dz, dx);
-      state.scene.add(road);
-    });
+    // 道路
+    buildRoads(data.roads);
+
+    // 下沉湖底：起伏地形网格（水面以下可透见，浅滩露出水面）
+    buildLakeBeds(data.lakes);
+
+    // 植被底色与真实 DEM 地貌（低多边形沙盘地形）
+    buildGreenPatches(data.greens);
+    buildTerrainMesh();
 
     // 湖面：按原始轮廓生成，动态水纹 + 冷色高光
     (data.lakes || []).forEach(function (l, index) {
@@ -165,8 +2031,10 @@
         },
         vertexShader: [
           "varying vec3 vWorld;",
+          "varying vec3 vViewDir;",
           "void main() {",
           "  vWorld = (modelMatrix * vec4(position, 1.0)).xyz;",
+          "  vViewDir = cameraPosition - vWorld;",
           "  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);",
           "}"
         ].join("\n"),
@@ -174,13 +2042,51 @@
           "uniform float uTime;",
           "uniform vec3 uColor;",
           "varying vec3 vWorld;",
+          "varying vec3 vViewDir;",
+          "float hash21(vec2 p) {",
+          "  p = fract(p * vec2(123.34, 456.21));",
+          "  p += dot(p, p + 45.32);",
+          "  return fract(p.x * p.y);",
+          "}",
+          "float vnoise(vec2 p) {",
+          "  vec2 i = floor(p);",
+          "  vec2 f = fract(p);",
+          "  vec2 u = f * f * (3.0 - 2.0 * f);",
+          "  float a = hash21(i);",
+          "  float b = hash21(i + vec2(1.0, 0.0));",
+          "  float c = hash21(i + vec2(0.0, 1.0));",
+          "  float d = hash21(i + vec2(1.0, 1.0));",
+          "  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);",
+          "}",
+          "float waves(vec2 p, float t) {",
+          "  float a = vnoise(p * 0.36 + vec2(t * 0.13, t * 0.05));",
+          "  float b = vnoise(p * 0.78 + vec2(-t * 0.10, t * 0.15));",
+          "  float c = vnoise(p * 1.55 + vec2(t * 0.21, -t * 0.17));",
+          "  return a * 0.56 + b * 0.30 + c * 0.14;",
+          "}",
           "void main() {",
-          "  float w1 = sin(vWorld.x * 0.55 + uTime * 1.6) * 0.5 + 0.5;",
-          "  float w2 = sin(vWorld.z * 0.70 - uTime * 1.2) * 0.5 + 0.5;",
-          "  float ripple = smoothstep(0.62, 1.0, abs(sin((vWorld.x + vWorld.z) * 0.85 + uTime * 2.4)));",
-          "  vec3 col = mix(vec3(0.02, 0.10, 0.18), uColor, w1 * 0.55 + w2 * 0.45);",
-          "  col += vec3(0.30, 0.62, 0.78) * ripple * 0.55;",
-          "  gl_FragColor = vec4(col, 0.9);",
+          "  vec2 p = vWorld.xz;",
+          "  float h0 = waves(p, uTime);",
+          "  float eps = 0.12;",
+          "  float hx = waves(p + vec2(eps, 0.0), uTime);",
+          "  float hz = waves(p + vec2(0.0, eps), uTime);",
+          "  float strength = 1.8;",
+          "  vec3 n = normalize(vec3((h0 - hx) / eps * strength, 1.0, (h0 - hz) / eps * strength));",
+          "  vec3 viewDir = normalize(vViewDir);",
+          "  vec3 L = normalize(vec3(0.35, 0.80, -0.45));",
+          "  vec3 H = normalize(L + viewDir);",
+          "  float ndh = max(dot(n, H), 0.0);",
+          "  float spec = pow(ndh, 110.0) * 0.7 + pow(ndh, 22.0) * 0.14;",
+          "  float fres = pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 3.0);",
+          "  float ripples = smoothstep(0.55, 0.9, h0);",
+          "  vec3 deep = vec3(0.012, 0.055, 0.085);",
+          "  vec3 col = mix(deep, uColor, 0.32 + h0 * 0.68);",
+          "  col += vec3(0.08, 0.17, 0.20) * ripples;",
+          "  col = mix(col, vec3(0.34, 0.58, 0.70), clamp(fres * 0.62, 0.0, 0.62));",
+          "  col += vec3(0.92, 0.97, 1.0) * spec;",
+          "  float alpha = 0.40 + fres * 0.28 + spec * 0.22 + (h0 - 0.5) * 0.10;",
+          "  alpha = clamp(alpha, 0.30, 0.92);",
+          "  gl_FragColor = vec4(col, alpha);",
           "}"
         ].join("\n"),
         transparent: true,
@@ -190,34 +2096,20 @@
 
       var lake;
       if (l.poly) {
-        var shape = new THREE.Shape();
-        l.poly.forEach(function (p, i) {
-          if (i === 0) shape.moveTo(p[0], -p[1]);
-          else shape.lineTo(p[0], -p[1]);
-        });
-        shape.closePath();
-        (l.holes || []).forEach(function (hole) {
-          var path = new THREE.Path();
-          hole.forEach(function (p, i) {
-            if (i === 0) path.moveTo(p[0], -p[1]);
-            else path.lineTo(p[0], -p[1]);
-          });
-          path.closePath();
-          shape.holes.push(path);
-        });
+        var shape = makeShape(l.poly, l.holes);
         lake = new THREE.Mesh(new THREE.ShapeGeometry(shape), waterMat);
         lake.rotation.x = -Math.PI / 2;
-        lake.position.y = 0.05;
+        lake.position.y = LAKE_WATER_Y;
 
         var shorePts = l.poly.map(function (p) {
-          return new THREE.Vector3(p[0], 0.07, p[1]);
+          return new THREE.Vector3(p[0], 0.035, p[1]);
         });
         var shore = new THREE.LineLoop(
           new THREE.BufferGeometry().setFromPoints(shorePts),
           new THREE.LineBasicMaterial({
             color: 0x7fe6ff,
             transparent: true,
-            opacity: 0.55
+            opacity: 0.45
           })
         );
         state.scene.add(shore);
@@ -225,55 +2117,28 @@
         lake = new THREE.Mesh(new THREE.CircleGeometry(1, 48), waterMat);
         lake.rotation.x = -Math.PI / 2;
         lake.scale.set(l.rx, l.rz, 1);
-        lake.position.set(l.x, 0.05, l.z);
+        lake.position.set(l.x, LAKE_WATER_Y, l.z);
       }
 
       state.scene.add(lake);
       state.waterMats.push(waterMat);
 
-      if (index === 0) {
+      if ((l.name === "芙蓉湖" && !state.lakeLabelAdded) || (index === 0 && !state.lakeLabelAdded)) {
         var waterEl = document.createElement("div");
         waterEl.className = "water-label";
-        waterEl.textContent = "芙蓉湖";
+        waterEl.textContent = l.name || "芙蓉湖";
         var waterLabel = new THREE.CSS2DObject(waterEl);
         waterLabel.position.set(l.x, 0.8, l.z);
         state.scene.add(waterLabel);
+        state.lakeLabelAdded = true;
       }
     });
 
-    // 运动场
-    (data.fields || []).forEach(function (f) {
-      var inner = new THREE.Mesh(
-        new THREE.CircleGeometry(0.74, 48),
-        new THREE.MeshStandardMaterial({
-          color: 0x0a2018,
-          roughness: 1,
-          transparent: true,
-          opacity: 1.0
-        })
-      );
-      inner.rotation.x = -Math.PI / 2;
-      inner.scale.set(f.rx, f.rz, 1);
-      inner.position.set(f.x, 0.06, f.z);
-      state.scene.add(inner);
+    buildFish(data);
+    buildSwans(data);
 
-      var ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.74, 1, 48),
-        new THREE.MeshStandardMaterial({
-          color: 0xcf6a4a,
-          roughness: 0.9,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.8,
-          emissive: new THREE.Color(0x3a120a),
-          emissiveIntensity: 0.8
-        })
-      );
-      ring.rotation.x = -Math.PI / 2;
-      ring.scale.set(f.rx, f.rz, 1);
-      ring.position.set(f.x, 0.07, f.z);
-      state.scene.add(ring);
-    });
+    // 运动场（跑道分道线 + 足球场标线 + 球门）与球场（地面 + 场地线 + 篮架/球网）
+    buildSports(data);
 
     // 建筑
     data.buildings.forEach(function (b) {
@@ -287,6 +2152,11 @@
       var hasPoly = !!(fp && fp.poly);
       var hUnits = (b.parcel ? Math.min(b.h, 10) : b.h) / METERS_PER_UNIT;
       b.hUnits = hUnits;
+
+      if (b.name === "小巨蛋") {
+        buildXiaoJudan(b, hUnits);
+        return;
+      }
 
       var wall = new THREE.Color(b.color || 0xd8cdb9).lerp(new THREE.Color(0xe8dfd0), 0.35);
       var mat = new THREE.MeshStandardMaterial({
@@ -475,12 +2345,7 @@
     list.forEach(function (f) {
       if (!f.poly || f.poly.length < 3) return;
 
-      var shape = new THREE.Shape();
-      f.poly.forEach(function (p, i) {
-        if (i === 0) shape.moveTo(p[0], -p[1]);
-        else shape.lineTo(p[0], -p[1]);
-      });
-      shape.closePath();
+      var shape = makeShape(f.poly, f.holes);
 
       if (f.ground) {
         var ground = new THREE.Mesh(new THREE.ShapeGeometry(shape), groundMat);
@@ -665,90 +2530,488 @@
     return Math.sqrt((px - qx) * (px - qx) + (pz - qz) * (pz - qz));
   }
 
+  function pointInPoly(x, z, poly) {
+    var inside = false;
+    for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      var xi = poly[i][0];
+      var zi = poly[i][1];
+      var xj = poly[j][0];
+      var zj = poly[j][1];
+      if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  function distanceToPolyline(px, pz, pts) {
+    var best = Infinity;
+    for (var i = 0; i < pts.length - 1; i++) {
+      var d = distanceToSegment(px, pz, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
+      if (d < best) best = d;
+    }
+    return best;
+  }
+
   function buildTrees(data) {
     var rand = mulberry32(20261209);
+    var LEAF_COLORS = [0x2f8a55, 0x3ca06a, 0x257349, 0x56b577, 0x369060];
 
-    var trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 1.5, 5);
-    var leafGeo = new THREE.ConeGeometry(1.1, 3.6, 6);
-    var trunkMat = new THREE.MeshStandardMaterial({
-      color: 0x1a2a2a,
-      roughness: 1
-    });
-    var leafMats = [0x1f5a52, 0x2a6f63, 0x184d47, 0x33796b].map(function (c) {
-      return new THREE.MeshStandardMaterial({
-        color: c,
-        roughness: 0.9,
-        transparent: true,
-        opacity: 0.85,
-        emissive: new THREE.Color(0x0a2a26),
-        emissiveIntensity: 0.5
+    // 预先计算遮挡物的包围盒，加快放置判断
+    var lakeBoxes = (data.lakes || []).map(function (l) {
+      var poly = l.poly || null;
+      if (!poly) return { l: l, ellipse: true };
+      var minx = Infinity, maxx = -Infinity, minz = Infinity, maxz = -Infinity;
+      poly.forEach(function (p) {
+        if (p[0] < minx) minx = p[0];
+        if (p[0] > maxx) maxx = p[0];
+        if (p[1] < minz) minz = p[1];
+        if (p[1] > maxz) maxz = p[1];
       });
+      return { l: l, poly: poly, minx: minx, maxx: maxx, minz: minz, maxz: maxz };
     });
 
-    var spots = [
-      { x0: -165, x1: 130, z0: -190, z1: 40, count: 110 },
-      { x0: -140, x1: 140, z0: 40, z1: 90, count: 20 }
-    ];
+    var genericBoxes = (window.FOOTPRINTS || []).map(function (g) {
+      if (!g.poly) return null;
+      var minx = Infinity, maxx = -Infinity, minz = Infinity, maxz = -Infinity;
+      g.poly.forEach(function (p) {
+        if (p[0] < minx) minx = p[0];
+        if (p[0] > maxx) maxx = p[0];
+        if (p[1] < minz) minz = p[1];
+        if (p[1] > maxz) maxz = p[1];
+      });
+      return { minx: minx, maxx: maxx, minz: minz, maxz: maxz };
+    }).filter(Boolean);
 
-    var group = new THREE.Group();
+    var buildingBoxes = (data.buildings || []).map(function (b) {
+      return {
+        minx: b.x - b.w / 2 - 1.0, maxx: b.x + b.w / 2 + 1.0,
+        minz: b.z - b.d / 2 - 1.0, maxz: b.z + b.d / 2 + 1.0
+      };
+    });
 
-    spots.forEach(function (spot) {
-      var placed = 0;
-      var tries = 0;
-
-      while (placed < spot.count && tries < spot.count * 10) {
-        tries++;
-
-        var x = spot.x0 + rand() * (spot.x1 - spot.x0);
-        var z = spot.z0 + rand() * (spot.z1 - spot.z0);
-
-        var blocked = data.buildings.some(function (b) {
-          return Math.abs(x - b.x) < b.w / 2 + 2 && Math.abs(z - b.z) < b.d / 2 + 2;
+    var fieldBoxes = [];
+    (data.fields || []).forEach(function (f) {
+      if (f.poly && f.poly.length) {
+        var minx = Infinity, maxx = -Infinity, minz = Infinity, maxz = -Infinity;
+        f.poly.forEach(function (p) {
+          if (p[0] < minx) minx = p[0];
+          if (p[0] > maxx) maxx = p[0];
+          if (p[1] < minz) minz = p[1];
+          if (p[1] > maxz) maxz = p[1];
         });
-        if (blocked) continue;
-
-        blocked = (data.lakes || []).some(function (l) {
-          var dx = (x - l.x) / l.rx;
-          var dz = (z - l.z) / l.rz;
-          return dx * dx + dz * dz < 1.2;
-        });
-        if (blocked) continue;
-
-        blocked = (data.fields || []).some(function (f) {
-          var dx = (x - f.x) / f.rx;
-          var dz = (z - f.z) / f.rz;
-          return dx * dx + dz * dz < 1.15;
-        });
-        if (blocked) continue;
-
-        blocked = data.roads.some(function (r) {
-          return distanceToSegment(x, z, r.x1, r.z1, r.x2, r.z2) < r.width / 2 + 2.5;
-        });
-        if (blocked) continue;
-
-        var scale = 0.75 + rand() * 0.6;
-
-        var tree = new THREE.Group();
-
-        var trunk = new THREE.Mesh(trunkGeo, trunkMat);
-        trunk.position.y = 0.75;
-
-        var leaves = new THREE.Mesh(
-          leafGeo,
-          leafMats[Math.floor(rand() * leafMats.length)]
-        );
-        leaves.position.y = 3.3;
-
-        tree.add(trunk);
-        tree.add(leaves);
-        tree.position.set(x, 0, z);
-        tree.scale.setScalar(scale * 0.16);
-
-        group.add(tree);
-        placed++;
+        fieldBoxes.push({ minx: minx - 1.0, maxx: maxx + 1.0, minz: minz - 1.0, maxz: maxz + 1.0 });
+      } else {
+        fieldBoxes.push({ ellipse: true, f: f });
       }
     });
 
+    var courtBoxes = (data.courts || []).map(function (c) {
+      if (!c.poly) return null;
+      var minx = Infinity, maxx = -Infinity, minz = Infinity, maxz = -Infinity;
+      c.poly.forEach(function (p) {
+        if (p[0] < minx) minx = p[0];
+        if (p[0] > maxx) maxx = p[0];
+        if (p[1] < minz) minz = p[1];
+        if (p[1] > maxz) maxz = p[1];
+      });
+      return { minx: minx - 0.9, maxx: maxx + 0.9, minz: minz - 0.9, maxz: maxz + 0.9 };
+    }).filter(Boolean);
+
+    var roadSegs = [];
+    (data.roads || []).forEach(function (r) {
+      var pts = r.pts;
+      if (!pts || pts.length < 2) return;
+      var half = (r.w || 1) / 2 + 0.55;
+      for (var i = 0; i < pts.length - 1; i++) {
+        roadSegs.push([pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], half]);
+      }
+    });
+
+    function isBlocked(x, z) {
+      for (var i = 0; i < buildingBoxes.length; i++) {
+        var bb = buildingBoxes[i];
+        if (x > bb.minx && x < bb.maxx && z > bb.minz && z < bb.maxz) return true;
+      }
+      for (var j = 0; j < genericBoxes.length; j++) {
+        var gb = genericBoxes[j];
+        if (x > gb.minx - 0.5 && x < gb.maxx + 0.5 && z > gb.minz - 0.5 && z < gb.maxz + 0.5) return true;
+      }
+      for (var k = 0; k < fieldBoxes.length; k++) {
+        var fb = fieldBoxes[k];
+        if (fb.ellipse) {
+          var dx = (x - fb.f.x) / fb.f.rx;
+          var dz = (z - fb.f.z) / fb.f.rz;
+          if (dx * dx + dz * dz < 1.1) return true;
+        } else if (x > fb.minx && x < fb.maxx && z > fb.minz && z < fb.maxz) {
+          return true;
+        }
+      }
+      for (var c = 0; c < courtBoxes.length; c++) {
+        var cb = courtBoxes[c];
+        if (x > cb.minx && x < cb.maxx && z > cb.minz && z < cb.maxz) return true;
+      }
+      for (var m = 0; m < lakeBoxes.length; m++) {
+        var lb = lakeBoxes[m];
+        if (lb.ellipse) {
+          var ldx = (x - lb.l.x) / lb.l.rx;
+          var ldz = (z - lb.l.z) / lb.l.rz;
+          if (ldx * ldx + ldz * ldz < 1.15) return true;
+        } else if (x > lb.minx && x < lb.maxx && z > lb.minz && z < lb.maxz) {
+          if (pointInPoly(x, z, lb.poly)) return true;
+        }
+      }
+      for (var s = 0; s < roadSegs.length; s++) {
+        var rs = roadSegs[s];
+        if (x > Math.min(rs[0], rs[2]) - rs[4] && x < Math.max(rs[0], rs[2]) + rs[4] &&
+            z > Math.min(rs[1], rs[3]) - rs[4] && z < Math.max(rs[1], rs[3]) + rs[4]) {
+          if (distanceToSegment(x, z, rs[0], rs[1], rs[2], rs[3]) < rs[4]) return true;
+        }
+      }
+      return false;
+    }
+
+    var trees = [];
+
+    function addTree(x, z, coniferProb) {
+      if (isBlocked(x, z)) return false;
+      var y = terrainHeightAt(x, z);
+      var conifer = rand() < coniferProb;
+      trees.push({
+        x: x, y: Math.max(0, y) - 0.02, z: z,
+        type: conifer ? 1 : 0,
+        color: Math.floor(rand() * LEAF_COLORS.length),
+        scale: 1.05 + rand() * 0.9,
+        stretch: 0.9 + rand() * 0.4,
+        rot: rand() * Math.PI * 2
+      });
+      return true;
+    }
+
+    // 1) 大片林地不再铺满“小点”：林区内部用连续绿地/地形林冠色表现，
+    //    只在林地/园地边缘种一圈较密的实体树，内部仅稀疏点缀。
+    function edgeSampleTrees(poly, spacing, offset, coniferProb, cap) {
+      var placed = 0;
+      var n = poly.length;
+      for (var i = 0; i < n && placed < cap; i++) {
+        var a = poly[i];
+        var b = poly[(i + 1) % n];
+        var dx = b[0] - a[0];
+        var dz = b[1] - a[1];
+        var len = Math.hypot(dx, dz);
+        if (len < 0.3) continue;
+        var nx = -dz / len;
+        var nz = dx / len;
+        var mx = (a[0] + b[0]) / 2;
+        var mz = (a[1] + b[1]) / 2;
+        var sign = pointInPoly(mx + nx * 0.05, mz + nz * 0.05, poly) ? 1 : -1;
+        var count = Math.floor(len / spacing);
+        for (var k = 0; k < count && placed < cap; k++) {
+          var t = (k + 0.5 + (rand() - 0.5) * 0.55) / count;
+          var off = offset * (0.55 + rand() * 0.95);
+          var px = a[0] + dx * t + nx * sign * off;
+          var pz = a[1] + dz * t + nz * sign * off;
+          if (!pointInPoly(px, pz, poly)) continue;
+          if (addTree(px, pz, coniferProb)) placed++;
+        }
+      }
+      return placed;
+    }
+
+    function edgeSampleBushes(poly, spacing, offset, cap) {
+      var placed = 0;
+      var n = poly.length;
+      for (var i = 0; i < n && placed < cap; i++) {
+        var a = poly[i];
+        var b = poly[(i + 1) % n];
+        var dx = b[0] - a[0];
+        var dz = b[1] - a[1];
+        var len = Math.hypot(dx, dz);
+        if (len < 0.3) continue;
+        var nx = -dz / len;
+        var nz = dx / len;
+        var mx = (a[0] + b[0]) / 2;
+        var mz = (a[1] + b[1]) / 2;
+        var sign = pointInPoly(mx + nx * 0.05, mz + nz * 0.05, poly) ? 1 : -1;
+        var count = Math.floor(len / spacing);
+        for (var k = 0; k < count && placed < cap; k++) {
+          var t = (k + 0.5 + (rand() - 0.5) * 0.6) / count;
+          var off = offset * (0.5 + rand() * 1.0);
+          var px = a[0] + dx * t + nx * sign * off;
+          var pz = a[1] + dz * t + nz * sign * off;
+          if (!pointInPoly(px, pz, poly)) continue;
+          if (addBush(px, pz)) placed++;
+        }
+      }
+      return placed;
+    }
+
+    var bushes = [];
+    var flowers = [];
+    var BUSH_COLORS = [0x1d5c3b, 0x287348, 0x358758];
+    var FLOWER_COLORS = [0xf29bb0, 0xf6d06b, 0xc59bf2, 0xf28c6c];
+
+    function addBush(x, z) {
+      if (isBlocked(x, z)) return false;
+      var bh = terrainHeightAt(x, z);
+      bushes.push({
+        x: x, y: Math.max(0, bh) + 0.005, z: z,
+        scale: 0.65 + rand() * 0.95,
+        color: Math.floor(rand() * BUSH_COLORS.length),
+        rot: rand() * Math.PI * 2
+      });
+      return true;
+    }
+
+    function bboxOfPoly(poly) {
+      var minx = Infinity, maxx = -Infinity, minz = Infinity, maxz = -Infinity;
+      poly.forEach(function (p) {
+        if (p[0] < minx) minx = p[0];
+        if (p[0] > maxx) maxx = p[0];
+        if (p[1] < minz) minz = p[1];
+        if (p[1] > maxz) maxz = p[1];
+      });
+      return { minx: minx, maxx: maxx, minz: minz, maxz: maxz };
+    }
+
+    var EDGE_SPACING = { forest: 2.9, garden: 2.7, grass: 4.0, orchard: 3.0 };
+    (data.greens || []).forEach(function (g) {
+      if (!g.poly || g.poly.length < 3) return;
+      var kind = g.kind;
+      var areaUnits = (g.area || 0) / (METERS_PER_UNIT * METERS_PER_UNIT);
+      if (kind === "flower") {
+        var bb = bboxOfPoly(g.poly);
+        var fCount = Math.max(2, Math.min(70, Math.round(areaUnits * 1.2)));
+        for (var fi = 0, ft = 0; fi < fCount && ft < fCount * 8; ft++) {
+          var fx2 = bb.minx + rand() * (bb.maxx - bb.minx);
+          var fz2 = bb.minz + rand() * (bb.maxz - bb.minz);
+          if (!pointInPoly(fx2, fz2, g.poly) || isBlocked(fx2, fz2)) continue;
+          flowers.push({
+            x: fx2, y: Math.max(0, terrainHeightAt(fx2, fz2)) + 0.03, z: fz2,
+            scale: 0.6 + rand() * 0.8,
+            color: Math.floor(rand() * FLOWER_COLORS.length)
+          });
+          fi++;
+        }
+        return;
+      }
+      var spacing = EDGE_SPACING[kind];
+      if (!spacing) return;
+      var coniferProb = kind === "forest" ? 0.45 : 0.25;
+      edgeSampleTrees(g.poly, spacing, 0.75, coniferProb, 650);
+      if (areaUnits > 120) {
+        edgeSampleTrees(g.poly, spacing * 1.55, 1.35, coniferProb, 420);
+      }
+      // 内部只保留极稀疏的散树，避免密集小点
+      if (areaUnits > 20) {
+        var innerCount = Math.min(70, Math.round(areaUnits * 0.014));
+        var bb2 = bboxOfPoly(g.poly);
+        for (var ii = 0, it = 0; ii < innerCount && it < innerCount * 8; it++) {
+          var ix = bb2.minx + rand() * (bb2.maxx - bb2.minx);
+          var iz = bb2.minz + rand() * (bb2.maxz - bb2.minz);
+          if (!pointInPoly(ix, iz, g.poly)) continue;
+          if (addTree(ix, iz, coniferProb)) ii++;
+        }
+      }
+      if (kind === "forest") edgeSampleBushes(g.poly, 6.5, 0.45, 220);
+    });
+
+    // 2) 山体林缘：用 DEM 林冠遮罩的过渡带（0.12~0.6）确定林缘位置，
+    //    在大片连续林冠的边缘补一圈实体树。
+    var hillTarget = 420;
+    var hillPlaced = 0;
+    var hillTries = 0;
+    while (hillPlaced < hillTarget && hillTries < hillTarget * 16) {
+      hillTries++;
+      var hx = -300 + rand() * 600;
+      var hz = -260 + rand() * 520;
+      var hh = terrainHeightAt(hx, hz);
+      if (hh < 0.2) continue;
+      var fc = terrainForestAt(hx, hz);
+      if (fc < 0.12 || fc > 0.62) continue;
+      if (rand() > 0.65) continue;
+      if (addTree(hx, hz, 0.45)) hillPlaced++;
+    }
+
+    // 3) 校园平地 / 道路与建筑周围的零散行道树（数量克制）
+    var flatTarget = 190;
+    var flatPlaced = 0;
+    var flatTries = 0;
+    while (flatPlaced < flatTarget && flatTries < flatTarget * 20) {
+      flatTries++;
+      var fx = -195 + rand() * 365;
+      var fz = -150 + rand() * 290;
+      if (terrainHeightAt(fx, fz) > 0.08) continue;
+      if (addTree(fx, fz, 0.22)) flatPlaced++;
+    }
+
+    // 4) 湖岸沿线补几棵岸边树（芙蓉湖及其他水体）
+    var shoreTarget = 130;
+    var shorePlaced = 0;
+    (data.lakes || []).forEach(function (l) {
+      if (!l.poly || l.poly.length < 3) return;
+      var poly = l.poly;
+      var n = poly.length;
+      for (var si = 0; si < n && shorePlaced < shoreTarget; si++) {
+        var a = poly[si];
+        var b = poly[(si + 1) % n];
+        var dx = b[0] - a[0];
+        var dz = b[1] - a[1];
+        var len = Math.hypot(dx, dz);
+        if (len < 0.4) continue;
+        var nx = -dz / len;
+        var nz = dx / len;
+        var mx = (a[0] + b[0]) / 2;
+        var mz = (a[1] + b[1]) / 2;
+        var sign = pointInPoly(mx + nx * 0.05, mz + nz * 0.05, poly) ? -1 : 1;
+        var cnt = Math.floor(len / 9.0);
+        for (var sk = 0; sk < cnt && shorePlaced < shoreTarget; sk++) {
+          var st = (sk + 0.5 + (rand() - 0.5) * 0.7) / cnt;
+          var off = 0.8 + rand() * 1.4;
+          var px2 = a[0] + dx * st + nx * sign * off;
+          var pz2 = a[1] + dz * st + nz * sign * off;
+          if (pointInPoly(px2, pz2, poly)) continue;
+          if (addTree(px2, pz2, 0.18)) shorePlaced++;
+        }
+      }
+    });
+
+    // 5) 灌木与花丛：沿林缘/湖岸点缀（变量在上面已初始化）
+    function mergeGeoms(list) {
+      var pos = [];
+      var norm = [];
+      list.forEach(function (g) {
+        var gg = g.index ? g.toNonIndexed() : g;
+        var p = gg.getAttribute("position");
+        var n = gg.getAttribute("normal");
+        for (var i = 0; i < p.count; i++) {
+          pos.push(p.getX(i), p.getY(i), p.getZ(i));
+          if (n) norm.push(n.getX(i), n.getY(i), n.getZ(i));
+        }
+      });
+      var out = new THREE.BufferGeometry();
+      out.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      if (norm.length) out.setAttribute("normal", new THREE.Float32BufferAttribute(norm, 3));
+      return out;
+    }
+
+    // 用 InstancedMesh 渲染：所有树干 1 个实例网格，树冠按（类型 × 颜色）分 10 组
+    var trunkGeo = new THREE.CylinderGeometry(0.065, 0.11, 0.5, 5);
+    trunkGeo.translate(0, 0.25, 0);
+    var broadGeo = new THREE.IcosahedronGeometry(0.42, 1);
+    broadGeo.scale(1, 0.9, 1);
+    broadGeo.translate(0, 0.84, 0);
+    var coneLow = new THREE.ConeGeometry(0.35, 0.72, 7);
+    coneLow.translate(0, 0.72, 0);
+    var coneHigh = new THREE.ConeGeometry(0.24, 0.56, 7);
+    coneHigh.translate(0, 1.08, 0);
+    var coniferGeo = mergeGeoms([coneLow, coneHigh]);
+
+    var trunkMat = new THREE.MeshStandardMaterial({ color: 0x1a2a2a, roughness: 1 });
+    var leafMats = LEAF_COLORS.map(function (c) {
+      return new THREE.MeshStandardMaterial({
+        color: c,
+        roughness: 0.85,
+        emissive: new THREE.Color(0x0a2a1c),
+        emissiveIntensity: 0.4,
+        flatShading: true
+      });
+    });
+
+    var groups = {};
+    var trunkMatrices = [];
+    trees.forEach(function (t) {
+      var dummy = new THREE.Object3D();
+      dummy.position.set(t.x, t.y, t.z);
+      dummy.rotation.y = t.rot;
+      dummy.scale.set(t.scale, t.scale * t.stretch, t.scale);
+      dummy.updateMatrix();
+      trunkMatrices.push(dummy.matrix.clone());
+      var key = t.type + "_" + t.color;
+      if (!groups[key]) groups[key] = { type: t.type, color: t.color, matrices: [] };
+      groups[key].matrices.push(dummy.matrix.clone());
+    });
+
+    var group = new THREE.Group();
+    group.name = "trees";
+
+    var trunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, trunkMatrices.length);
+    for (var ti = 0; ti < trunkMatrices.length; ti++) trunkMesh.setMatrixAt(ti, trunkMatrices[ti]);
+    trunkMesh.instanceMatrix.needsUpdate = true;
+    trunkMesh.frustumCulled = false;
+    group.add(trunkMesh);
+
+    Object.keys(groups).forEach(function (key) {
+      var grp = groups[key];
+      var geo = grp.type === 1 ? coniferGeo : broadGeo;
+      var mesh = new THREE.InstancedMesh(geo, leafMats[grp.color], grp.matrices.length);
+      for (var i = 0; i < grp.matrices.length; i++) mesh.setMatrixAt(i, grp.matrices[i]);
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.frustumCulled = false;
+      group.add(mesh);
+    });
+
+    // 灌木实例
+    if (bushes.length) {
+      var bushGeo = new THREE.IcosahedronGeometry(0.17, 0);
+      var bushMats = BUSH_COLORS.map(function (c) {
+        return new THREE.MeshStandardMaterial({
+          color: c, roughness: 0.92, flatShading: true,
+          emissive: new THREE.Color(0x082418), emissiveIntensity: 0.35
+        });
+      });
+      var bushGroups = {};
+      bushes.forEach(function (b) {
+        var dummy = new THREE.Object3D();
+        dummy.position.set(b.x, b.y + 0.1 * b.scale, b.z);
+        dummy.rotation.y = b.rot;
+        dummy.scale.set(b.scale * 1.15, b.scale * 0.78, b.scale * 1.05);
+        dummy.updateMatrix();
+        if (!bushGroups[b.color]) bushGroups[b.color] = [];
+        bushGroups[b.color].push(dummy.matrix.clone());
+      });
+      Object.keys(bushGroups).forEach(function (ci) {
+        var arr = bushGroups[ci];
+        var mesh = new THREE.InstancedMesh(bushGeo, bushMats[ci], arr.length);
+        for (var i = 0; i < arr.length; i++) mesh.setMatrixAt(i, arr[i]);
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.frustumCulled = false;
+        group.add(mesh);
+      });
+    }
+
+    // 花丛点缀
+    if (flowers.length) {
+      var flowerGeo = new THREE.IcosahedronGeometry(0.055, 0);
+      var flowerMats = FLOWER_COLORS.map(function (c) {
+        return new THREE.MeshStandardMaterial({
+          color: c, roughness: 0.8, flatShading: true,
+          emissive: new THREE.Color(c), emissiveIntensity: 0.35
+        });
+      });
+      var flowerGroups = {};
+      flowers.forEach(function (fl) {
+        var dummy = new THREE.Object3D();
+        dummy.position.set(fl.x, fl.y + 0.05, fl.z);
+        dummy.rotation.y = fl.x * 1.7 + fl.z;
+        dummy.scale.setScalar(fl.scale);
+        dummy.updateMatrix();
+        if (!flowerGroups[fl.color]) flowerGroups[fl.color] = [];
+        flowerGroups[fl.color].push(dummy.matrix.clone());
+      });
+      Object.keys(flowerGroups).forEach(function (ci) {
+        var arr = flowerGroups[ci];
+        var mesh = new THREE.InstancedMesh(flowerGeo, flowerMats[ci], arr.length);
+        for (var i = 0; i < arr.length; i++) mesh.setMatrixAt(i, arr[i]);
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.frustumCulled = false;
+        group.add(mesh);
+      });
+    }
+
+    state.treeCount = trees.length;
+    state.bushCount = bushes.length;
+    state.flowerCount = flowers.length;
     state.scene.add(group);
   }
 
@@ -922,6 +3185,8 @@
     state.waterMats.forEach(function (mat) {
       mat.uniforms.uTime.value = state.elapsed;
     });
+    updateFish(state.elapsed);
+    updateSwans(state.elapsed);
 
     if (window.Weather && Weather.update) Weather.update(dt);
 
@@ -932,6 +3197,8 @@
       state.camera.position.lerpVectors(f.fromPos, f.toPos, k);
       state.controls.target.lerpVectors(f.fromTarget, f.toTarget, k);
       if (f.t >= 1) state.flying = null;
+    } else {
+      updateFreeMove(dt);
     }
 
     state.controls.update();

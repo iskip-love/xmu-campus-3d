@@ -3,3 +3,7 @@ Thumbs.db
 desktop.ini
 node_modules/
 *.log
+
+data/check/
+data/raw/esri/
+__pycache__/
