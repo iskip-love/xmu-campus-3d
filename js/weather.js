@@ -6,10 +6,15 @@
      Weather.set(type, intensity)   type: clear|cloudy|rain|storm|snow|fog|meteor
      Weather.setTime(time)          time: day|dusk|night
      Weather.update(dt)             由 scene.js 的渲染循环调用
-     Weather.getCurrent() -> { type, time, intensity }
+     Weather.getCurrent() -> { type, time, intensity, phase, drift }
+     Weather.setPhase(p)            把天色流转进度跳到 0~1（0=白天 0.25=黄昏 0.5=夜晚 0.75=清晨）
+     Weather.setCycle(seconds)      设置一整轮天色流转的秒数（默认 2400 秒 = 40 分钟）
+     Weather.toggleDrift()          开/关自动天色流转（默认开启）
    说明：
      - 天空/雾/灯光由天气层接管，在 Theme.apply() 之后生效（Weather 优先）
-     - 支持深链接：#w=rain&t=night
+     - 自动天色流转：40 分钟走完 白天→黄昏→夜晚→清晨→白天，
+       每 10 分钟进入下一个时段，天色/雾/灯光/日月位置连续渐变，肉眼能看出变化
+     - 支持深链接：#w=rain&t=night（可选 &p=0.5 指定流转进度）
    ============================================================ */
 (function () {
   "use strict";
@@ -57,8 +62,32 @@
       hemiSky: 0x2a5a78, hemiGround: 0x02060a, hemiIntensity: 0.45,
       star: 1, cloud: 0.35, cloudTint: 0x9fc6e8,
       sunDir: [-0.55, 0.42, -0.72]
+    },
+    dawn: {
+      top: 0x2f4a7a, bottom: 0xf4b58a,
+      fog: 0xd6a98f, fogNear: 310, fogFar: 730,
+      sun: 0xffd7a8, sunIntensity: 0.9,
+      hemiSky: 0xc9b09f, hemiGround: 0x1a1420, hemiIntensity: 0.66,
+      star: 0.18, cloud: 0.34, cloudTint: 0xffe4d2,
+      sunDir: [0.62, 0.20, -0.74]
     }
   };
+
+  // 自动天色流转：白天 → 黄昏 → 夜晚 → 清晨 → 白天，每段 1/4 周期
+  var PHASE_ORDER = ["day", "dusk", "night", "dawn"];
+  var PHASE_ANCHOR = { day: 0, dusk: 0.25, night: 0.5, dawn: 0.75 };
+  var PHASE_NAMES = { day: "白天", dusk: "黄昏", night: "夜晚", dawn: "清晨" };
+  // 天色段对应的“夜感 / 暮感”，用来连续驱动穹顶指数、日月位置等视觉参数
+  var TIME_MOOD = {
+    day: { night: 0, dusk: 0 },
+    dusk: { night: 0, dusk: 1 },
+    night: { night: 1, dusk: 0 },
+    dawn: { night: 0.45, dusk: 0.55 }
+  };
+  // 展示用的时钟刻度（小时）：白天 09:00 → 黄昏 18:00 → 夜晚 23:00 → 清晨 06:00 → 白天 09:00
+  var PHASE_HOURS = [9, 18, 23, 30]; // 30 = 次日 06:00
+  var SKY_CYCLE_SECONDS = 2400;       // 一整轮 40 分钟，每 10 分钟换一个时段
+  var CLOCK_START_HOUR = 9;
 
   /* ---------------- 运行状态 ---------------- */
 
@@ -73,6 +102,10 @@
     target: null,
     elapsed: 0,
 
+    phase: 0,              // 天色流转进度 0~1（0=白天 0.25=黄昏 0.5=夜晚 0.75=清晨）
+    drift: true,           // 是否自动流转
+    cycle: SKY_CYCLE_SECONDS,
+
     dome: null,
     domeU: null,
     sunSprite: null,
@@ -84,7 +117,11 @@
     starMat: null,
 
     clouds: [],
-    cloudGroup: null,
+    cloudCanvas: null,
+    cloudCtx: null,
+    cloudImg: null,
+    cloudTinted: null,
+    cloudTintHex: "",
 
     rain: null,
     rainMat: null,
@@ -104,7 +141,7 @@
   var RAIN_COUNT = 1500;
   var SNOW_COUNT = 1100;
   var STAR_COUNT = 1700;
-  var CLOUD_COUNT = 14;
+  var CLOUD_COUNT = 8;
   var METEOR_COUNT = 7;
   var AREA = 360;      // 粒子分布半径（约等于校园尺度）
   var SKY_R = 1400;    // 天空穹顶半径（相机 far=2000）
@@ -146,28 +183,75 @@
     return color.clone().lerp(C(hex), k);
   }
 
-  function compose(type, time) {
-    var base = TIME_PRESETS[time] || TIME_PRESETS.day;
+  var _cA = new THREE.Color();
+  var _vA = new THREE.Vector3();
+  var _vB = new THREE.Vector3();
+
+  function lerpHex(out, a, b, k) {
+    var col = out || new THREE.Color();
+    col.setHex(a);
+    _cA.setHex(b);
+    col.lerp(_cA, k);
+    return col;
+  }
+
+  // 把 0~1 的流转进度映射成 白天/黄昏/夜晚/清晨 四段连续混合的基调
+  function phaseToBase(phase) {
+    var p = ((phase % 1) + 1) % 1;
+    var f = p * PHASE_ORDER.length;
+    var i = Math.floor(f) % PHASE_ORDER.length;
+    var k = f - Math.floor(f);
+    var a = PHASE_ORDER[i];
+    var b = PHASE_ORDER[(i + 1) % PHASE_ORDER.length];
+    var pa = TIME_PRESETS[a];
+    var pb = TIME_PRESETS[b];
+    var ma = TIME_MOOD[a];
+    var mb = TIME_MOOD[b];
+
+    return {
+      top: lerpHex(null, pa.top, pb.top, k),
+      bottom: lerpHex(null, pa.bottom, pb.bottom, k),
+      fog: lerpHex(null, pa.fog, pb.fog, k),
+      fogNear: pa.fogNear + (pb.fogNear - pa.fogNear) * k,
+      fogFar: pa.fogFar + (pb.fogFar - pa.fogFar) * k,
+      sun: lerpHex(null, pa.sun, pb.sun, k),
+      sunIntensity: pa.sunIntensity + (pb.sunIntensity - pa.sunIntensity) * k,
+      hemiSky: lerpHex(null, pa.hemiSky, pb.hemiSky, k),
+      hemiGround: lerpHex(null, pa.hemiGround, pb.hemiGround, k),
+      hemiIntensity: pa.hemiIntensity + (pb.hemiIntensity - pa.hemiIntensity) * k,
+      star: pa.star + (pb.star - pa.star) * k,
+      cloud: pa.cloud + (pb.cloud - pa.cloud) * k,
+      cloudTint: lerpHex(null, pa.cloudTint, pb.cloudTint, k),
+      nightness: ma.night + (mb.night - ma.night) * k,
+      duskness: ma.dusk + (mb.dusk - ma.dusk) * k,
+      sunDir: _vA.fromArray(pa.sunDir).lerp(_vB.fromArray(pb.sunDir), k).normalize()
+    };
+  }
+
+  function compose(type, phase) {
+    var base = phaseToBase(phase);
 
     var env = {
-      top: C(base.top),
-      bottom: C(base.bottom),
-      fog: C(base.fog),
+      top: base.top,
+      bottom: base.bottom,
+      fog: base.fog,
       fogNear: base.fogNear,
       fogFar: base.fogFar,
-      sun: C(base.sun),
+      sun: base.sun,
       sunIntensity: base.sunIntensity,
-      hemiSky: C(base.hemiSky),
-      hemiGround: C(base.hemiGround),
+      hemiSky: base.hemiSky,
+      hemiGround: base.hemiGround,
       hemiIntensity: base.hemiIntensity,
       star: base.star,
       cloud: base.cloud,
-      cloudTint: C(base.cloudTint),
+      cloudTint: base.cloudTint,
+      nightness: base.nightness,
+      duskness: base.duskness,
       rain: 0,
       snow: 0,
       meteor: 0,
       wet: 0,
-      sunDir: new THREE.Vector3().fromArray(base.sunDir).normalize()
+      sunDir: base.sunDir
     };
 
     switch (type) {
@@ -179,7 +263,7 @@
         env.hemiIntensity *= 0.85;
         env.star *= 0.25;
         env.cloud = 0.85;
-        env.cloudTint = C(0xdfe9ef);
+        env.cloudTint = C(0xeef4f8);
         env.fog = mixHex(env.fog, 0xa9bcc8, 0.5);
         env.fogNear *= 0.85;
         env.fogFar *= 0.9;
@@ -271,7 +355,8 @@
     a.sunDir.lerp(b.sunDir, k).normalize();
 
     ["fogNear", "fogFar", "sunIntensity", "hemiIntensity",
-      "star", "cloud", "rain", "snow", "meteor", "wet"].forEach(function (key) {
+      "star", "cloud", "rain", "snow", "meteor", "wet",
+      "nightness", "duskness"].forEach(function (key) {
       a[key] += (b[key] - a[key]) * k;
     });
   }
@@ -288,7 +373,7 @@
     S.domeU.topColor.value.copy(env.top);
     S.domeU.bottomColor.value.copy(env.bottom);
     S.domeU.exponent.value =
-      S.time === "night" ? 1.45 : (S.time === "dusk" ? 1.2 : 1.1);
+      1.1 + env.duskness * 0.1 + env.nightness * 0.35;
 
     // 雾
     if (scene.fog) {
@@ -301,7 +386,7 @@
     if (S.apron) {
       S.apron.position.set(S.camera.position.x, -2, S.camera.position.z);
       // 比雾色压暗一档，近处看起来像“地面在阴影里”，远处自动被雾吃掉
-      var apronTone = S.time === "night" ? 0.62 : (S.time === "dusk" ? 0.52 : 0.56);
+      var apronTone = 0.56 - env.duskness * 0.04 + env.nightness * 0.06;
       S.apron.material.color.copy(env.fog).multiplyScalar(apronTone);
     }
 
@@ -318,9 +403,10 @@
 
     // 日月：跟着相机基向量摆在画面右上 / 左上，保证任何俯仰角都看得见
     var basis = cameraBasis(S.camera);
-    var side = S.time === "night" ? -0.26 : 0.30;
+    var side = 0.30 - env.nightness * 0.56;   // 白天在右上，夜里换到左上
+    var upOff = 0.40 + env.nightness * 0.06;
     TMP.dir.copy(basis.fwd)
-      .addScaledVector(basis.up, S.time === "night" ? 0.46 : 0.40)
+      .addScaledVector(basis.up, upOff)
       .addScaledVector(basis.right, side);
     if (TMP.dir.lengthSq() < 1e-6) TMP.dir.copy(basis.fwd);
     TMP.dir.normalize();
@@ -330,10 +416,9 @@
     S.sunGlow.position.copy(sunPos);
     S.sunSprite.material.color.copy(env.sun);
     S.sunGlow.material.color.copy(env.sun);
-    // 夜晚把“太阳”当月亮：更小更冷
-    var night = S.time === "night";
-    S.sunSprite.scale.setScalar(night ? 62 : 96);
-    S.sunGlow.scale.setScalar(night ? 210 : 320);
+    // 越接近夜晚，日月越小越冷（月亮）
+    S.sunSprite.scale.setScalar(96 - env.nightness * 34);
+    S.sunGlow.scale.setScalar(320 - env.nightness * 110);
     S.sunSprite.material.opacity = Math.min(1, 0.25 + env.sunIntensity * 0.85);
     S.sunGlow.material.opacity = Math.min(0.55, 0.08 + env.sunIntensity * 0.32);
 
@@ -342,13 +427,7 @@
     S.starGroup.visible = env.star > 0.02;
     S.starMat.opacity = Math.min(1, env.star);
 
-    // 云
-    S.clouds.forEach(function (cloud) {
-      var spr = cloud.sprite;
-      spr.material.color.copy(env.cloudTint);
-      spr.material.opacity = env.cloud * cloud.alpha;
-      spr.visible = env.cloud > 0.03;
-    });
+    // 云由 2D 叠加层绘制（见 drawClouds），这里只记录颜色与浓度
 
     // 雨
     S.rainMat.opacity = Math.min(0.72, env.rain * 0.5);
@@ -528,44 +607,139 @@
 
   /* ---------------- 云层 ---------------- */
 
-  function makeClouds() {
-    var tex = makeGlowTexture("rgba(255,255,255,0.85)", "rgba(240,248,255,0.28)");
-    var group = new THREE.Group();
-    group.renderOrder = -800;
+  // 画一张“多团云朵叠在一起”的贴图，比单个圆形光斑更像云
+  function makeCloudTexture() {
+    var w = 512, h = 256;
+    var canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    var ctx = canvas.getContext("2d");
+
+    // [cx, cy, rx, ry] 归一化坐标：底部较平、顶部凸起的蓬松云
+    var puffs = [
+      [0.28, 0.62, 0.17, 0.20],
+      [0.40, 0.50, 0.19, 0.26],
+      [0.52, 0.44, 0.21, 0.28],
+      [0.63, 0.50, 0.17, 0.24],
+      [0.73, 0.60, 0.15, 0.19],
+      [0.45, 0.66, 0.26, 0.22],
+      [0.60, 0.68, 0.22, 0.20],
+      [0.33, 0.70, 0.18, 0.16],
+      [0.70, 0.70, 0.16, 0.16]
+    ];
+
+    puffs.forEach(function (p) {
+      var cx = p[0] * w;
+      var cy = p[1] * h;
+      var rx = p[2] * w;
+      var ry = p[3] * h;
+      var r = Math.max(rx, ry);
+      var g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+      g.addColorStop(0, "rgba(255,255,255,1)");
+      g.addColorStop(0.45, "rgba(255,255,255,0.95)");
+      g.addColorStop(0.80, "rgba(250,253,255,0.72)");
+      g.addColorStop(1, "rgba(245,250,255,0)");
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(rx / r, ry / r);
+      ctx.translate(-cx, -cy);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    return canvas;
+  }
+
+  // 云朵改用 2D 画布叠加层绘制：位置/大小直接按窗口像素计算，任何视角、任何分辨率都看得见
+  function setupClouds() {
+    var img = makeCloudTexture();
+    var cvs = document.createElement("canvas");
+    cvs.id = "weather-clouds";
+    cvs.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none";
+    var host = document.getElementById("viewport") || document.body;
+    // 插在 WebGL 画布之上、建筑文字标签层之下
+    if (host.lastElementChild) {
+      host.insertBefore(cvs, host.lastElementChild);
+    } else {
+      host.appendChild(cvs);
+    }
+    S.cloudCanvas = cvs;
+    S.cloudCtx = cvs.getContext("2d");
+    S.cloudImg = img;
+
+    // 阈值越低越容易露脸：晴天只露最淡的 1~2 朵，阴天 7~8 朵全露，雨天/雷暴最浓
+    var thresholds = [0.12, 0.20, 0.28, 0.36, 0.44, 0.52, 0.60, 0.68];
 
     for (var i = 0; i < CLOUD_COUNT; i++) {
-      var mat = new THREE.SpriteMaterial({
-        map: tex,
-        transparent: true,
-        depthWrite: false,
-        opacity: 0,
-        fog: false
-      });
-      var sprite = new THREE.Sprite(mat);
-
-      var scaleX = rand(520, 920);
-      var scaleY = rand(170, 280);
-      sprite.scale.set(scaleX, scaleY, 1);
-      // 云必须离相机足够远（相机默认在 (0,260,250) 附近），否则会糊住整个画面
-      var cAng = rand(0, Math.PI * 2);
-      var cRad = rand(880, 1380);
-      sprite.position.set(
-        Math.cos(cAng) * cRad,
-        rand(330, 640),
-        Math.sin(cAng) * cRad - 260
-      );
-      sprite.renderOrder = -790;
-
-      group.add(sprite);
       S.clouds.push({
-        sprite: sprite,
-        alpha: rand(0.16, 0.36),
-        speed: rand(1.5, 6)
+        // 屏幕空间锚点：u -1.15 左缘外 ~ 1.15 右缘外；v 从屏幕顶部往下占屏高的比例
+        u: rand(-1.1, 1.1),
+        v: rand(0.03, 0.30),
+        // 宽度占当前画面宽度的比例，保证不同分辨率/窗口大小下观感一致
+        sizeF: rand(0.14, 0.26),
+        aspect: rand(0.30, 0.40),
+        alpha: rand(0.62, 0.95),
+        // 每秒横移的屏宽比例，缓慢飘动（8 朵云不会扎堆）
+        speed: rand(0.008, 0.020),
+        bob: rand(0, Math.PI * 2),
+        threshold: thresholds[i % thresholds.length]
       });
     }
+  }
 
-    S.cloudGroup = group;
-    return group;
+  // 平滑漂移 + 随窗口大小自适应 + 跟当天时段一起变色
+  function drawClouds(dt) {
+    var cvs = S.cloudCanvas, ctx = S.cloudCtx;
+    if (!cvs || !ctx) return;
+
+    var W = cvs.clientWidth, H = cvs.clientHeight;
+    if (!W || !H) return;
+    if (cvs.width !== W || cvs.height !== H) {
+      cvs.width = W;
+      cvs.height = H;
+    }
+    ctx.clearRect(0, 0, W, H);
+
+    var env = S.cur;
+    if (!env || env.cloud <= 0.03) return;
+
+    // 按当前云的色调缓存一份染色贴图
+    var tintHex = "#" + env.cloudTint.getHexString();
+    if (S.cloudTintHex !== tintHex) {
+      S.cloudTintHex = tintHex;
+      var tinted = S.cloudTinted || document.createElement("canvas");
+      tinted.width = S.cloudImg.width;
+      tinted.height = S.cloudImg.height;
+      var tctx = tinted.getContext("2d");
+      tctx.clearRect(0, 0, tinted.width, tinted.height);
+      tctx.drawImage(S.cloudImg, 0, 0);
+      tctx.globalCompositeOperation = "source-in";
+      tctx.fillStyle = tintHex;
+      tctx.fillRect(0, 0, tinted.width, tinted.height);
+      tctx.globalCompositeOperation = "source-over";
+      S.cloudTinted = tinted;
+    }
+
+    S.clouds.forEach(function (c) {
+      c.u += c.speed * dt;
+      if (c.u > 1.18) c.u = -1.18;
+
+      var vis = (env.cloud - c.threshold) / 0.28;
+      if (vis <= 0.02) return;
+
+      var w = c.sizeF * W;
+      var h = w * c.aspect;
+      var x = (c.u * 0.5 + 0.5) * W - w / 2;
+      var y = (c.v + Math.sin(S.elapsed * 0.35 + c.bob) * 0.012) * H - h / 2;
+
+      ctx.globalAlpha = Math.min(1, vis) * c.alpha * (1 - 0.55 * env.nightness);
+      ctx.drawImage(S.cloudTinted, x, y, w, h);
+    });
+    ctx.globalAlpha = 1;
   }
 
   /* ---------------- 雨 ---------------- */
@@ -906,24 +1080,63 @@
     S.weatherButtons = weatherButtons;
     S.timeButtons = timeButtons;
     S.statusEl = status;
+
+    var driftBtn = document.createElement("button");
+    driftBtn.type = "button";
+    driftBtn.className = "chip";
+    driftBtn.textContent = "自动天色";
+    driftBtn.title = "开启后每 10 分钟进入下一个时段：白天→黄昏→夜晚→清晨→白天（40 分钟一轮）";
+    driftBtn.addEventListener("click", function () {
+      toggleDrift();
+    });
+    timeBox.appendChild(driftBtn);
+    S.driftBtn = driftBtn;
+  }
+
+  // 按流转进度判断当前处于哪个时段（显示/按钮高亮用）
+  function liveTimeId(phase) {
+    var p = ((phase % 1) + 1) % 1;
+    if (p < 0.125 || p >= 0.875) return "day";
+    if (p < 0.375) return "dusk";
+    if (p < 0.625) return "night";
+    return "dawn";
+  }
+
+  // 展示用时钟（HH:MM）：白天 09:00 → 黄昏 18:00 → 夜晚 23:00 → 清晨 06:00 → 白天 09:00
+  function clockString(phase) {
+    var p = ((phase % 1) + 1) % 1;
+    var f = p * PHASE_ORDER.length;
+    var i = Math.floor(f) % PHASE_ORDER.length;
+    var k = f - Math.floor(f);
+    var a = PHASE_HOURS[i];
+    var b = PHASE_HOURS[(i + 1) % PHASE_ORDER.length];
+    if (i === PHASE_ORDER.length - 1) b += 24; // 清晨 → 白天跨过午夜
+    var h = (a + (b - a) * k) % 24;
+    var hh = Math.floor(h);
+    var mm = Math.floor((h - hh) * 60);
+    return (hh < 10 ? "0" : "") + hh + ":" + (mm < 10 ? "0" : "") + mm;
   }
 
   function refreshUI() {
     if (!S.weatherButtons) return;
 
+    var live = liveTimeId(S.phase);
+
     Object.keys(S.weatherButtons).forEach(function (id) {
       S.weatherButtons[id].classList.toggle("active", id === S.type);
     });
     Object.keys(S.timeButtons).forEach(function (id) {
-      S.timeButtons[id].classList.toggle("active", id === S.time);
+      S.timeButtons[id].classList.toggle("active", id === live);
     });
+    if (S.driftBtn) {
+      S.driftBtn.classList.toggle("active", S.drift);
+    }
 
     if (S.statusEl) {
       var w = null;
-      var t = null;
       WEATHERS.forEach(function (x) { if (x.id === S.type) w = x; });
-      TIMES.forEach(function (x) { if (x.id === S.time) t = x; });
-      S.statusEl.textContent = (w ? w.name : S.type) + " · " + (t ? t.name : S.time);
+      S.statusEl.textContent = (w ? w.name : S.type) + " · " + (PHASE_NAMES[live] || live) +
+        (S.drift ? " " + clockString(S.phase) : "");
     }
 
     syncHash();
@@ -956,7 +1169,16 @@
     var validT = TIMES.some(function (x) { return x.id === t; });
 
     if (validW) S.type = w;
-    if (validT) S.time = t;
+    if (validT) {
+      S.time = t;
+      S.phase = PHASE_ANCHOR[t] || 0;
+    }
+    if (params.p !== undefined) {
+      var pv = parseFloat(params.p);
+      if (!isNaN(pv)) S.phase = ((pv % 1) + 1) % 1;
+    }
+    if (params.drift === "0" || params.drift === "off") S.drift = false;
+    if (params.drift === "1" || params.drift === "on") S.drift = true;
   }
 
   /* ---------------- 公共接口 ---------------- */
@@ -966,15 +1188,16 @@
     if (!valid) type = "clear";
 
     // 流星雨只有夜里好看，白天自动切到夜晚
-    if (type === "meteor" && S.time === "day") {
+    if (type === "meteor" && liveTimeId(S.phase) === "day") {
       S.time = "night";
+      S.phase = PHASE_ANCHOR.night;
     }
 
     S.type = type;
     S.intensity = intensity === undefined ? 1 : intensity;
 
     if (S.ready) {
-      S.target = compose(S.type, S.time);
+      S.target = compose(S.type, S.phase);
       refreshUI();
     }
   }
@@ -984,10 +1207,40 @@
     if (!valid) return;
 
     S.time = time;
+    S.phase = PHASE_ANCHOR[time] || 0;
     if (S.ready) {
-      S.target = compose(S.type, S.time);
+      S.target = compose(S.type, S.phase);
       refreshUI();
     }
+  }
+
+  function setPhase(phase) {
+    if (typeof phase !== "number" || isNaN(phase)) return;
+    S.phase = ((phase % 1) + 1) % 1;
+    var live = liveTimeId(S.phase);
+    S.time = live === "dawn" ? "day" : live;
+    if (S.ready) {
+      S.target = compose(S.type, S.phase);
+      refreshUI();
+    }
+  }
+
+  function setCycle(seconds) {
+    if (!(seconds > 0)) return;
+    S.cycle = seconds;
+  }
+
+  function toggleDrift() {
+    S.drift = !S.drift;
+    if (!S.drift && S.ready) {
+      // 停止时吸附到最近的标准时段（白天/黄昏/夜晚），避免停在半路
+      var nearest = Math.round(S.phase * PHASE_ORDER.length) % PHASE_ORDER.length;
+      if (nearest === 3) nearest = 0; // 清晨并回白天
+      S.time = PHASE_ORDER[nearest];
+      S.phase = PHASE_ANCHOR[S.time];
+      S.target = compose(S.type, S.phase);
+    }
+    refreshUI();
   }
 
   function autoTime() {
@@ -1013,7 +1266,7 @@
     var apron = makeApron();
     var sunPair = makeSun();
     var stars = makeStars();
-    var clouds = makeClouds();
+    setupClouds();
     var rain = makeRain();
     var snow = makeSnow();
     var meteors = makeMeteors();
@@ -1026,7 +1279,6 @@
     scene.add(sunPair[0]);
     scene.add(sunPair[1]);
     scene.add(stars);
-    scene.add(clouds);
     scene.add(rain);
     scene.add(snow);
     scene.add(meteors);
@@ -1034,14 +1286,15 @@
 
     S.flashLight = flash;
 
-    // 默认：按本地时间选基調，天气晴
+    // 默认：按本地时间选基調，天气晴；自动天色流转默认开启
     S.time = autoTime();
+    S.phase = PHASE_ANCHOR[S.time] || 0;
     readHash();
 
     buildUI();
 
-    S.cur = compose(S.type, S.time);
-    S.target = compose(S.type, S.time);
+    S.cur = compose(S.type, S.phase);
+    S.target = compose(S.type, S.phase);
 
     // 首次进入的大气感：让环境从“偏暗”平滑过渡到目标色
     S.cur.top.multiplyScalar(0.55);
@@ -1056,8 +1309,8 @@
     window.addEventListener("hashchange", function () {
       if (!S.ready) return;
       readHash();
+      S.target = compose(S.type, S.phase);
       refreshUI();
-      S.target = compose(S.type, S.time);
     }, false);
   }
 
@@ -1067,18 +1320,19 @@
     if (dt > 0.1) dt = 0.1;
     S.elapsed += dt;
 
+    // 天色流转：默认 2400 秒走完一轮，每 10 分钟换一个时段
+    if (S.drift) {
+      S.phase = (S.phase + dt / S.cycle) % 1;
+    }
+    S.target = compose(S.type, S.phase);
+
     var k = 1 - Math.exp(-dt * 3.4);
     lerpEnv(S.cur, S.target, k);
 
     applyEnv(S.cur);
 
-    // 云飘动
-    if (S.cloudGroup && S.cur.cloud > 0.03) {
-      S.clouds.forEach(function (cloud) {
-        cloud.sprite.position.x += cloud.speed * dt;
-        if (cloud.sprite.position.x > 1400) cloud.sprite.position.x = -1400;
-      });
-    }
+    // 云飘动：2D 叠加层绘制（自适应窗口大小）
+    drawClouds(dt);
 
     updateRain(dt);
     updateSnow(dt);
@@ -1090,10 +1344,28 @@
       S.starMat.opacity = Math.min(1, S.cur.star) *
         (0.85 + Math.sin(S.elapsed * 1.7) * 0.06 + Math.sin(S.elapsed * 4.3) * 0.03);
     }
+
+    // 自动流转时状态栏的时段/时钟每 0.5 秒刷新一次
+    if (S.drift) {
+      S._uiTick = (S._uiTick || 0) + dt;
+      if (S._uiTick > 0.5) {
+        S._uiTick = 0;
+        refreshUI();
+      }
+    }
   }
 
   function getCurrent() {
-    return { type: S.type, time: S.time, intensity: S.intensity };
+    var live = liveTimeId(S.phase);
+    return {
+      type: S.type,
+      time: S.time,
+      intensity: S.intensity,
+      phase: S.phase,
+      drift: S.drift,
+      liveTime: live,
+      clock: clockString(S.phase)
+    };
   }
 
   window.Weather = {
@@ -1103,6 +1375,9 @@
     init: init,
     set: set,
     setTime: setTime,
+    setPhase: setPhase,
+    setCycle: setCycle,
+    toggleDrift: toggleDrift,
     update: update,
     getCurrent: getCurrent
   };
