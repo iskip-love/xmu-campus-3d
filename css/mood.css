@@ -1,0 +1,2103 @@
+/* ============================================================
+   心境测试 & 氛围系统
+   负责人：Polothen
+   说明：
+   - 本文件只服务 js/mood.js 与 js/theme.js，不改变地图原有布局；
+   - js/mood.js 会按需注入本文件，index.html 无需改动；
+   - 颜色、字体、动效均使用原生 CSS，离线可用。
+   ============================================================ */
+
+/* ---------- 面板里的入口按钮 ---------- */
+.mood-trigger {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 9px 11px;
+  overflow: hidden;
+  border: 1px solid rgba(var(--accent-rgb, 79, 216, 255), 0.28);
+  border-radius: 12px;
+  background: linear-gradient(
+    120deg,
+    rgba(var(--accent-rgb, 79, 216, 255), 0.13),
+    rgba(255, 255, 255, 0.025)
+  );
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease;
+}
+
+.mood-trigger::after {
+  content: "";
+  position: absolute;
+  top: -40px;
+  right: -30px;
+  width: 110px;
+  height: 110px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(var(--accent-rgb, 79, 216, 255), 0.18),
+    transparent 68%
+  );
+  pointer-events: none;
+}
+
+.mood-trigger:hover {
+  border-color: rgba(var(--accent-rgb, 79, 216, 255), 0.58);
+  background: linear-gradient(
+    120deg,
+    rgba(var(--accent-rgb, 79, 216, 255), 0.2),
+    rgba(255, 255, 255, 0.035)
+  );
+  transform: translateY(-1px);
+}
+
+.mood-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.mood-trigger-icon {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid rgba(var(--accent-rgb, 79, 216, 255), 0.35);
+  border-radius: 50%;
+  background: rgba(var(--accent-rgb, 79, 216, 255), 0.09);
+  color: var(--accent);
+  font-family: "Songti SC", "STSong", "SimSun", Georgia, serif;
+  font-size: 17px;
+  line-height: 1;
+}
+
+.mood-trigger-copy {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mood-trigger-title {
+  overflow: hidden;
+  color: #eafcff;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mood-trigger-sub {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mood-trigger-arrow {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0.8;
+}
+
+.mood-trigger-arrow svg {
+  display: block;
+  width: 15px;
+  height: 15px;
+}
+
+/* ---------- 进入地图后的轻提示 ---------- */
+.mood-toast {
+  position: fixed;
+  top: 22px;
+  left: 50%;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 32px);
+  padding: 10px 16px;
+  border: 1px solid rgba(var(--accent-rgb, 79, 216, 255), 0.28);
+  border-radius: 999px;
+  background: rgba(4, 14, 22, 0.9);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+  color: rgba(232, 251, 255, 0.9);
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, -10px);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  transition: opacity 0.3s ease, transform 0.3s ease, visibility 0.3s ease;
+}
+
+.mood-toast.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+
+.mood-toast-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent, #8fe8c8);
+  box-shadow: 0 0 14px var(--accent, #8fe8c8);
+}
+
+/* ============================================================
+   全屏测试层
+   ============================================================ */
+#mood-root {
+  --md-sans: "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --md-display: "Songti SC", "Noto Serif SC", "Source Han Serif SC", "STSong", "SimSun", Georgia, serif;
+  --md-latin: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+  --md-ink: #effcff;
+  --md-muted: rgba(206, 232, 239, 0.64);
+  --md-faint: rgba(206, 232, 239, 0.42);
+  --md-line: rgba(255, 255, 255, 0.1);
+  --md-accent: #8fe8c8;
+  --md-accent-rgb: 143, 232, 200;
+  --md-art-a: rgba(143, 232, 200, 0.22);
+  --md-art-b: rgba(45, 119, 137, 0.22);
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow: hidden;
+  color: var(--md-ink);
+  font-family: var(--md-sans);
+  -webkit-font-smoothing: antialiased;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.32s ease, visibility 0.32s ease;
+}
+
+#mood-root.is-open {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+#mood-root [hidden] {
+  display: none !important;
+}
+
+#mood-root *,
+#mood-root *::before,
+#mood-root *::after {
+  box-sizing: border-box;
+}
+
+#mood-root button {
+  font-family: inherit;
+}
+
+#mood-root button:focus-visible {
+  outline: 2px solid var(--md-accent);
+  outline-offset: 3px;
+}
+
+#mood-root [tabindex="-1"]:focus {
+  outline: none;
+}
+
+/* 不同心境对应的底景色 */
+#mood-root[data-scene="calm"] {
+  --md-art-a: rgba(143, 232, 200, 0.24);
+  --md-art-b: rgba(45, 119, 137, 0.26);
+}
+
+#mood-root[data-scene="energetic"] {
+  --md-art-a: rgba(255, 204, 112, 0.27);
+  --md-art-b: rgba(171, 86, 45, 0.22);
+}
+
+#mood-root[data-scene="night"] {
+  --md-art-a: rgba(176, 160, 255, 0.27);
+  --md-art-b: rgba(51, 64, 146, 0.26);
+}
+
+#mood-root[data-scene="curious"] {
+  --md-art-a: rgba(142, 220, 255, 0.26);
+  --md-art-b: rgba(92, 201, 177, 0.2);
+}
+
+.mood-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  background:
+    radial-gradient(circle at 16% 10%, rgba(var(--md-accent-rgb), 0.11), transparent 34%),
+    radial-gradient(circle at 88% 84%, rgba(26, 80, 102, 0.18), transparent 36%),
+    linear-gradient(180deg, rgba(2, 7, 11, 0.78), rgba(2, 7, 11, 0.9));
+  -webkit-backdrop-filter: blur(10px) saturate(0.85);
+  backdrop-filter: blur(10px) saturate(0.85);
+  transition: background 0.5s ease;
+}
+
+#mood-root[data-view="result"] .mood-backdrop {
+  background:
+    radial-gradient(circle at 16% 10%, rgba(var(--md-accent-rgb), 0.14), transparent 36%),
+    linear-gradient(180deg, rgba(2, 7, 11, 0.66), rgba(2, 7, 11, 0.8));
+  -webkit-backdrop-filter: blur(6px) saturate(0.95);
+  backdrop-filter: blur(6px) saturate(0.95);
+}
+
+.mood-card {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(270px, 34.5%) minmax(0, 1fr);
+  width: min(1080px, 100%);
+  height: min(720px, calc(100vh - 48px));
+  height: min(720px, calc(100dvh - 48px));
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 30px;
+  background: linear-gradient(145deg, rgba(10, 21, 30, 0.96), rgba(4, 10, 16, 0.98));
+  box-shadow:
+    0 38px 120px rgba(0, 0, 0, 0.6),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.02);
+  outline: none;
+  opacity: 0;
+  transform: translateY(18px) scale(0.985);
+  transition: transform 0.45s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.35s ease;
+}
+
+#mood-root.is-open .mood-card {
+  opacity: 1;
+  transform: none;
+}
+
+/* ============================================================
+   左侧氛围区
+   ============================================================ */
+.mood-side {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 32px 28px 26px;
+  overflow: hidden;
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+  background:
+    radial-gradient(circle at 78% 6%, var(--md-art-a), transparent 40%),
+    radial-gradient(circle at 6% 90%, var(--md-art-b), transparent 48%),
+    linear-gradient(165deg, #0b1822 0%, #071119 60%, #04090f 100%);
+}
+
+.mood-side-orbit {
+  position: absolute;
+  z-index: 0;
+  top: -155px;
+  right: -215px;
+  width: 430px;
+  height: 430px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 50%;
+  pointer-events: none;
+  transition: border-color 0.5s ease;
+}
+
+.mood-side-orbit::before {
+  content: "";
+  position: absolute;
+  inset: 44px;
+  border: 1px dashed rgba(255, 255, 255, 0.1);
+  border-radius: 50%;
+  animation: moodOrbitSpin 80s linear infinite;
+}
+
+.mood-side-orbit::after {
+  content: "";
+  position: absolute;
+  top: 128px;
+  left: 25px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--md-accent);
+  box-shadow: 0 0 18px var(--md-accent);
+}
+
+.mood-side-brand {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+
+.mood-brand-mark {
+  position: relative;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid rgba(var(--md-accent-rgb), 0.5);
+  border-radius: 50%;
+}
+
+.mood-brand-mark::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--md-accent);
+  box-shadow: 0 0 12px rgba(var(--md-accent-rgb), 0.8);
+}
+
+.mood-brand-mark::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border: 1px solid rgba(var(--md-accent-rgb), 0.16);
+  border-radius: 50%;
+}
+
+.mood-brand-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mood-brand-copy strong {
+  color: rgba(233, 250, 253, 0.78);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.mood-brand-copy small {
+  color: rgba(218, 242, 248, 0.38);
+  font-family: var(--md-latin);
+  font-size: 8.5px;
+  letter-spacing: 0.24em;
+  line-height: 1.3;
+}
+
+.mood-side-main {
+  position: relative;
+  z-index: 1;
+  margin: auto 0;
+  padding: 26px 0 20px;
+  min-height: 0;
+}
+
+.mood-side-eyebrow {
+  margin: 0 0 12px;
+  color: var(--md-accent);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+
+.mood-side-glyph {
+  display: block;
+  margin: 14px 0 18px -5px;
+  color: #f2fdff;
+  font-family: var(--md-display);
+  font-size: clamp(118px, 12vw, 170px);
+  font-weight: 500;
+  line-height: 0.94;
+  letter-spacing: -0.04em;
+  text-shadow: 0 0 60px rgba(var(--md-accent-rgb), 0.32);
+  transition: color 0.4s ease;
+}
+
+.mood-side-en {
+  margin: 0 0 18px;
+  padding-left: 4px;
+  color: rgba(234, 251, 255, 0.5);
+  font-family: var(--md-latin);
+  font-size: 11px;
+  letter-spacing: 0.36em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+
+.mood-side-name {
+  margin: 0 0 10px;
+  color: #effdff;
+  font-family: var(--md-display);
+  font-size: 28px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.05em;
+}
+
+.mood-side-desc {
+  max-width: 242px;
+  margin: 0;
+  color: rgba(212, 238, 245, 0.56);
+  font-size: 12.5px;
+  line-height: 1.85;
+}
+
+.mood-side-steps {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 9px;
+  margin: 0 0 18px;
+  padding: 18px 0 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  list-style: none;
+}
+
+.mood-side-steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: rgba(215, 240, 247, 0.32);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+  transition: color 0.35s ease;
+}
+
+.mood-side-steps li span {
+  width: 24px;
+  font-family: var(--md-latin);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  opacity: 0.75;
+}
+
+.mood-side-steps li.is-done {
+  color: rgba(215, 240, 247, 0.58);
+}
+
+.mood-side-steps li.is-active {
+  color: var(--md-accent);
+}
+
+.mood-side-foot {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  margin: 0;
+  color: rgba(215, 240, 247, 0.28);
+  font-family: var(--md-latin);
+  font-size: 8.5px;
+  letter-spacing: 0.14em;
+  line-height: 1.6;
+  text-transform: uppercase;
+}
+
+/* ============================================================
+   右侧内容区
+   ============================================================ */
+.mood-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: linear-gradient(180deg, rgba(6, 14, 22, 0.35), rgba(5, 11, 17, 0.62));
+}
+
+.mood-panel::before {
+  content: "";
+  position: absolute;
+  top: 26px;
+  bottom: 26px;
+  left: 0;
+  width: 1px;
+  background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.1), transparent);
+  pointer-events: none;
+}
+
+.mood-panel-head {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  padding: 22px 26px 0;
+}
+
+.mood-panel-meta {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  color: rgba(210, 236, 243, 0.55);
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  line-height: 1.5;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.mood-panel-tag {
+  overflow: hidden;
+  color: rgba(226, 247, 252, 0.63);
+  text-overflow: ellipsis;
+}
+
+.mood-panel-meta i {
+  flex: 0 0 auto;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.5;
+}
+
+.mood-panel-count {
+  flex: 0 0 auto;
+  color: rgba(225, 246, 252, 0.48);
+  font-family: var(--md-latin);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.mood-close {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.025);
+  color: rgba(228, 248, 252, 0.65);
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease,
+    transform 0.2s ease;
+}
+
+.mood-close:hover {
+  border-color: rgba(var(--md-accent-rgb), 0.45);
+  background: rgba(var(--md-accent-rgb), 0.1);
+  color: var(--md-accent);
+  transform: rotate(90deg);
+}
+
+.mood-close svg {
+  width: 15px;
+  height: 15px;
+}
+
+.mood-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 26px 34px 8px;
+  overflow-y: auto;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-width: thin;
+}
+
+.mood-panel-body::-webkit-scrollbar {
+  width: 6px;
+}
+
+.mood-panel-body::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.mood-panel-foot {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 34px 26px;
+}
+
+.mood-foot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.mood-result-actions {
+  width: 100%;
+  margin-left: 0;
+  flex-direction: row-reverse;
+  justify-content: flex-start;
+}
+
+.mood-foot-note {
+  max-width: 230px;
+  color: var(--md-faint);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.mood-foot-hint {
+  margin-left: auto;
+  color: var(--md-faint);
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+  line-height: 1.5;
+  text-align: right;
+}
+
+/* ---------- 通用按钮 ---------- */
+.mood-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  height: 46px;
+  padding: 0 20px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 0.2s ease, background 0.2s ease, border-color 0.2s ease,
+    color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+}
+
+.mood-btn:hover {
+  transform: translateY(-1px);
+}
+
+.mood-btn svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+
+.mood-btn-primary {
+  background: var(--md-accent);
+  color: #031016;
+  box-shadow: 0 8px 30px rgba(var(--md-accent-rgb), 0.18);
+}
+
+.mood-btn-primary:hover {
+  box-shadow: 0 10px 34px rgba(var(--md-accent-rgb), 0.28);
+}
+
+.mood-btn-primary:disabled {
+  box-shadow: none;
+  cursor: not-allowed;
+  opacity: 0.34;
+  transform: none;
+}
+
+.mood-btn-ghost {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.025);
+  color: rgba(232, 250, 255, 0.82);
+}
+
+.mood-btn-ghost:hover {
+  border-color: rgba(var(--md-accent-rgb), 0.45);
+  background: rgba(var(--md-accent-rgb), 0.07);
+  color: var(--md-accent);
+}
+
+.mood-btn-text {
+  height: 40px;
+  padding: 0 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--md-muted);
+  font-weight: 500;
+}
+
+.mood-btn-text:hover {
+  color: var(--md-accent);
+}
+
+/* ---------- 页面切换动画 ---------- */
+.mood-page {
+  animation: moodPageIn 0.42s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes moodPageIn {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ---------- 通用文字 ---------- */
+.mood-eyebrow {
+  margin: 0 0 12px;
+  color: var(--md-accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+
+.mood-lead {
+  max-width: 520px;
+  margin: 0 0 22px;
+  color: var(--md-muted);
+  font-size: 13.5px;
+  line-height: 1.85;
+}
+
+/* ============================================================
+   Welcome
+   ============================================================ */
+.mood-hero-title {
+  margin: 0 0 16px;
+  color: #f1fdff;
+  font-family: var(--md-display);
+  font-size: clamp(40px, 4.25vw, 58px);
+  font-weight: 500;
+  line-height: 1.18;
+  letter-spacing: 0.015em;
+}
+
+.mood-hero-title span {
+  color: var(--md-accent);
+  text-shadow: 0 0 46px rgba(var(--md-accent-rgb), 0.2);
+}
+
+.mood-worlds {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 20px 0 22px;
+}
+
+.mood-world {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 88px;
+  padding: 12px 12px 11px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  background: linear-gradient(
+    155deg,
+    rgba(var(--mood-accent-rgb), 0.14),
+    rgba(255, 255, 255, 0.02) 62%
+  );
+}
+
+.mood-world::after {
+  content: "";
+  position: absolute;
+  right: -32px;
+  bottom: -42px;
+  width: 100px;
+  height: 100px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(var(--mood-accent-rgb), 0.22),
+    transparent 68%
+  );
+  pointer-events: none;
+}
+
+.mood-world-glyph {
+  position: relative;
+  z-index: 1;
+  color: var(--mood-accent);
+  font-family: var(--md-display);
+  font-size: 24px;
+  line-height: 1;
+  text-shadow: 0 0 20px rgba(var(--mood-accent-rgb), 0.25);
+}
+
+.mood-world-meta {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mood-world-meta strong {
+  overflow: hidden;
+  color: rgba(242, 253, 255, 0.9);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mood-world-meta small {
+  overflow: hidden;
+  color: rgba(208, 235, 243, 0.44);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mood-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0;
+  color: var(--md-faint);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+}
+
+.mood-note span {
+  position: relative;
+  padding-left: 10px;
+}
+
+.mood-note span::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.6;
+  transform: translateY(-50%);
+}
+
+/* ============================================================
+   心境选择
+   ============================================================ */
+.mood-section-title {
+  margin: 0 0 12px;
+  color: #f0fdff;
+  font-family: var(--md-display);
+  font-size: clamp(28px, 2.7vw, 36px);
+  font-weight: 500;
+  line-height: 1.32;
+  letter-spacing: 0.02em;
+}
+
+.mood-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.mood-choice {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  min-height: 148px;
+  padding: 15px 16px 14px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.095);
+  border-radius: 20px;
+  background: linear-gradient(
+    155deg,
+    rgba(var(--mood-accent-rgb), 0.11),
+    rgba(7, 16, 24, 0.45) 58%
+  );
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 0.22s ease, box-shadow 0.22s ease, background 0.22s ease;
+}
+
+.mood-choice::after {
+  content: "";
+  position: absolute;
+  right: -45px;
+  bottom: -55px;
+  width: 140px;
+  height: 140px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(var(--mood-accent-rgb), 0.16),
+    transparent 65%
+  );
+  pointer-events: none;
+}
+
+.mood-choice:hover {
+  border-color: rgba(var(--mood-accent-rgb), 0.42);
+  box-shadow: 0 18px 40px rgba(var(--mood-accent-rgb), 0.1);
+  transform: translateY(-3px);
+}
+
+.mood-choice[aria-pressed="true"] {
+  border-color: var(--mood-accent);
+  background: linear-gradient(
+    155deg,
+    rgba(var(--mood-accent-rgb), 0.24),
+    rgba(8, 17, 25, 0.5) 65%
+  );
+  box-shadow: 0 0 0 1px rgba(var(--mood-accent-rgb), 0.35),
+    0 18px 40px rgba(var(--mood-accent-rgb), 0.15);
+  transform: translateY(-2px);
+}
+
+.mood-choice-top {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  width: 100%;
+  margin-bottom: 12px;
+}
+
+.mood-choice-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid rgba(var(--mood-accent-rgb), 0.3);
+  border-radius: 50%;
+  background: rgba(var(--mood-accent-rgb), 0.08);
+  color: var(--mood-accent);
+}
+
+.mood-choice-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.mood-choice-check {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 50%;
+  color: transparent;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.mood-choice-check svg {
+  width: 13px;
+  height: 13px;
+}
+
+.mood-choice[aria-pressed="true"] .mood-choice-check {
+  border-color: var(--mood-accent);
+  background: var(--mood-accent);
+  color: #031016;
+}
+
+.mood-choice-label {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 5px;
+}
+
+.mood-choice-label strong {
+  color: #f0fdff;
+  font-family: var(--md-display);
+  font-size: 25px;
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: 0.04em;
+}
+
+.mood-choice-label small {
+  color: var(--mood-accent);
+  font-family: var(--md-latin);
+  font-size: 9.5px;
+  letter-spacing: 0.18em;
+  line-height: 1.4;
+}
+
+.mood-choice-desc {
+  position: relative;
+  z-index: 1;
+  display: block;
+  margin: 0;
+  color: var(--md-muted);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+/* ============================================================
+   偏好问题
+   ============================================================ */
+.mood-quiz-meter {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 28px;
+  color: var(--md-faint);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+}
+
+.mood-quiz-count {
+  flex: 0 0 auto;
+  color: rgba(227, 247, 251, 0.62);
+  font-family: var(--md-latin);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.mood-quiz-bar {
+  flex: 1 1 auto;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.mood-quiz-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--md-accent);
+  box-shadow: 0 0 12px rgba(var(--md-accent-rgb), 0.5);
+  transition: width 0.35s ease;
+}
+
+.mood-quiz-tag {
+  flex: 0 0 auto;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.mood-question-title {
+  max-width: 560px;
+  margin: 0;
+  color: #f0fdff;
+  font-family: var(--md-display);
+  font-size: clamp(26px, 2.7vw, 36px);
+  font-weight: 500;
+  line-height: 1.38;
+  letter-spacing: 0.02em;
+}
+
+.mood-options {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.mood-options.is-locked {
+  pointer-events: none;
+}
+
+.mood-option {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  width: 100%;
+  padding: 17px 18px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.025);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.mood-option:hover {
+  border-color: rgba(var(--md-accent-rgb), 0.45);
+  background: rgba(var(--md-accent-rgb), 0.06);
+  transform: translateX(3px);
+}
+
+.mood-option.is-selected {
+  border-color: var(--md-accent);
+  background: rgba(var(--md-accent-rgb), 0.12);
+  box-shadow: 0 0 0 1px rgba(var(--md-accent-rgb), 0.3);
+  transform: none;
+}
+
+.mood-option-key {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-top: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 50%;
+  color: var(--md-muted);
+  font-family: var(--md-latin);
+  font-size: 12px;
+  line-height: 1;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.mood-option:hover .mood-option-key,
+.mood-option.is-selected .mood-option-key {
+  border-color: var(--md-accent);
+  background: var(--md-accent);
+  color: #031016;
+}
+
+.mood-option-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.mood-option-copy strong {
+  color: #eafcff;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.mood-option-copy small {
+  color: var(--md-muted);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.mood-option-arrow {
+  flex: 0 0 auto;
+  align-self: center;
+  color: rgba(255, 255, 255, 0.25);
+  font-size: 18px;
+  line-height: 1;
+  transition: color 0.2s ease, transform 0.2s ease;
+}
+
+.mood-option-arrow svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.mood-option:hover .mood-option-arrow,
+.mood-option.is-selected .mood-option-arrow {
+  color: var(--md-accent);
+  transform: translateX(3px);
+}
+
+.mood-option-hint {
+  margin: 16px 0 0;
+  color: var(--md-faint);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+}
+
+/* ============================================================
+   生成中
+   ============================================================ */
+.mood-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  padding: 24px 0;
+  text-align: center;
+}
+
+.mood-loader {
+  position: relative;
+  width: 92px;
+  height: 92px;
+  margin-bottom: 36px;
+}
+
+.mood-loader::before,
+.mood-loader::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+}
+
+.mood-loader::before {
+  inset: 0;
+  border: 1px solid rgba(var(--md-accent-rgb), 0.22);
+  border-top-color: var(--md-accent);
+  animation: moodSpin 3.2s linear infinite;
+}
+
+.mood-loader::after {
+  inset: 15px;
+  border: 1px dashed rgba(var(--md-accent-rgb), 0.4);
+  animation: moodSpin 5.4s linear infinite reverse;
+}
+
+.mood-loader-core {
+  position: absolute;
+  inset: 34px;
+  border-radius: 50%;
+  background: var(--md-accent);
+  box-shadow: 0 0 34px rgba(var(--md-accent-rgb), 0.65);
+  animation: moodPulse 1.8s ease-in-out infinite;
+}
+
+.mood-loading .mood-eyebrow {
+  margin-bottom: 12px;
+}
+
+.mood-loading-title {
+  margin: 0 0 14px;
+  color: #f1fdff;
+  font-family: var(--md-display);
+  font-size: clamp(30px, 3.2vw, 42px);
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.03em;
+  outline: none;
+}
+
+.mood-loading-desc {
+  margin: 0;
+  color: var(--md-muted);
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+  line-height: 1.7;
+}
+
+/* ============================================================
+   结果
+   ============================================================ */
+.mood-result {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.mood-result-inner {
+  margin: auto 0;
+}
+
+.mood-result-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.mood-result-title-wrap {
+  min-width: 0;
+}
+
+.mood-result-title {
+  margin: 0 0 6px;
+  color: #f1fdff;
+  font-family: var(--md-display);
+  font-size: clamp(34px, 3.9vw, 48px);
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: 0.025em;
+}
+
+.mood-result-sub {
+  margin: 0;
+  color: var(--md-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  letter-spacing: 0.03em;
+}
+
+.mood-type {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.mood-type span {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 42px;
+  height: 54px;
+  border: 1px solid rgba(var(--md-accent-rgb), 0.24);
+  border-radius: 12px;
+  background: linear-gradient(
+    180deg,
+    rgba(var(--md-accent-rgb), 0.14),
+    rgba(255, 255, 255, 0.02)
+  );
+  color: #f1fdff;
+  font-family: var(--md-latin);
+  font-size: 22px;
+  line-height: 1;
+  animation: moodTilePop 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation-delay: calc(var(--i, 0) * 70ms);
+}
+
+.mood-type span small {
+  color: rgba(224, 245, 250, 0.55);
+  font-family: var(--md-sans);
+  font-size: 9px;
+  line-height: 1.1;
+  letter-spacing: 0.02em;
+}
+
+.mood-result-desc {
+  max-width: 590px;
+  margin: 16px 0 0;
+  color: rgba(220, 242, 248, 0.74);
+  font-size: 13px;
+  line-height: 1.85;
+}
+
+.mood-result-grid {
+  display: grid;
+  grid-template-columns: 1.15fr 0.85fr;
+  gap: 14px;
+  margin-top: 22px;
+  align-items: stretch;
+}
+
+.mood-traits {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 15px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.mood-block-label {
+  margin: 0 0 1px;
+  color: rgba(222, 243, 250, 0.42);
+  font-family: var(--md-latin);
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+
+.mood-trait {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: 9px;
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.mood-trait-name {
+  color: rgba(222, 243, 250, 0.55);
+  white-space: nowrap;
+}
+
+.mood-trait-bar {
+  display: flex;
+  width: 100%;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.mood-trait-fill {
+  display: block;
+  height: 100%;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.mood-trait-fill.is-win {
+  background: var(--md-accent);
+}
+
+.mood-trait-val {
+  color: #e8fbff;
+  font-family: var(--md-latin);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.mood-trait-val b {
+  color: var(--md-accent);
+  font-weight: 500;
+}
+
+.mood-stop {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 15px 16px;
+  border: 1px solid rgba(var(--md-accent-rgb), 0.2);
+  border-radius: 18px;
+  background: linear-gradient(
+    160deg,
+    rgba(var(--md-accent-rgb), 0.1),
+    rgba(255, 255, 255, 0.015)
+  );
+}
+
+.mood-stop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mood-stop-label {
+  color: var(--md-accent);
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+
+.mood-stop-cat {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  color: rgba(222, 243, 250, 0.48);
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.mood-stop strong {
+  color: #f0fdff;
+  font-family: var(--md-display);
+  font-size: 21px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.03em;
+}
+
+.mood-stop p {
+  margin: 0;
+  color: var(--md-muted);
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+
+.mood-disclaimer {
+  margin: 15px 0 0;
+  color: rgba(206, 232, 239, 0.34);
+  font-size: 10px;
+  line-height: 1.6;
+  letter-spacing: 0.02em;
+}
+
+.mood-legacy-prompt {
+  max-width: 520px;
+  margin-top: 26px;
+  padding: 18px 20px;
+  border: 1px solid rgba(var(--md-accent-rgb), 0.18);
+  border-radius: 18px;
+  background: rgba(var(--md-accent-rgb), 0.06);
+  color: var(--md-muted);
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+/* ============================================================
+   3D 场景上方的氛围层
+   ============================================================ */
+.mood-atmosphere {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  box-shadow: inset 0 0 190px 34px rgba(0, 0, 0, 0.5);
+}
+
+.mood-atmosphere::before,
+.mood-atmosphere::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  opacity: 0.9;
+  transition: opacity 0.6s ease;
+}
+
+html[data-mood="calm"] .mood-atmosphere::before {
+  top: -25%;
+  right: -10%;
+  left: -10%;
+  height: 70%;
+  background:
+    radial-gradient(ellipse at 22% 22%, rgba(143, 232, 200, 0.23), transparent 55%),
+    radial-gradient(ellipse at 72% 10%, rgba(170, 235, 255, 0.14), transparent 50%);
+  mix-blend-mode: screen;
+}
+
+html[data-mood="calm"] .mood-atmosphere::after {
+  right: -25%;
+  bottom: -28%;
+  left: -25%;
+  height: 58%;
+  background: linear-gradient(0deg, rgba(150, 225, 225, 0.17), transparent 72%);
+  animation: moodFogDrift 28s ease-in-out infinite alternate;
+  mix-blend-mode: screen;
+}
+
+html[data-mood="energetic"] .mood-atmosphere::before {
+  top: -42%;
+  right: -18%;
+  width: 76%;
+  height: 92%;
+  background: radial-gradient(
+    circle at 64% 42%,
+    rgba(255, 214, 130, 0.4),
+    rgba(255, 167, 87, 0.14) 28%,
+    transparent 60%
+  );
+  animation: moodPulse 7s ease-in-out infinite alternate;
+  mix-blend-mode: screen;
+}
+
+html[data-mood="energetic"] .mood-atmosphere::after {
+  right: -12%;
+  bottom: -34%;
+  left: -12%;
+  height: 58%;
+  background: radial-gradient(ellipse at 50% 100%, rgba(255, 177, 94, 0.2), transparent 68%);
+  mix-blend-mode: screen;
+}
+
+html[data-mood="night"] .mood-atmosphere::before {
+  inset: 0;
+  background-image:
+    radial-gradient(1px 1px at 22% 26%, rgba(255, 255, 255, 0.75) 50%, transparent 51%),
+    radial-gradient(1px 1px at 68% 14%, rgba(255, 255, 255, 0.55) 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 42% 58%, rgba(196, 212, 255, 0.6) 50%, transparent 51%),
+    radial-gradient(1px 1px at 88% 42%, rgba(255, 255, 255, 0.45) 50%, transparent 51%);
+  background-size: 260px 220px, 340px 280px, 220px 240px, 300px 260px;
+  opacity: 0.45;
+  animation: moodTwinkle 7s ease-in-out infinite alternate;
+  mix-blend-mode: screen;
+}
+
+html[data-mood="night"] .mood-atmosphere::after {
+  top: -34%;
+  right: -12%;
+  width: 58%;
+  height: 86%;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(176, 160, 255, 0.32),
+    rgba(100, 89, 210, 0.12) 35%,
+    transparent 63%
+  );
+  mix-blend-mode: screen;
+}
+
+html[data-mood="curious"] .mood-atmosphere::before {
+  top: -28%;
+  right: -12%;
+  width: 78%;
+  height: 58%;
+  background: linear-gradient(
+    100deg,
+    transparent 12%,
+    rgba(142, 220, 255, 0.26) 33%,
+    rgba(156, 255, 202, 0.18) 51%,
+    rgba(212, 151, 255, 0.16) 67%,
+    transparent 86%
+  );
+  filter: blur(26px);
+  transform: rotate(-12deg);
+  animation: moodAurora 15s ease-in-out infinite alternate;
+  mix-blend-mode: screen;
+}
+
+html[data-mood="curious"] .mood-atmosphere::after {
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 46%;
+  background: radial-gradient(ellipse at 50% 100%, rgba(142, 220, 255, 0.16), transparent 65%);
+  mix-blend-mode: screen;
+}
+
+/* ============================================================
+   动效
+   ============================================================ */
+@keyframes moodTilePop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes moodOrbitSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes moodSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes moodPulse {
+  from {
+    opacity: 0.62;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes moodFogDrift {
+  from {
+    transform: translateX(-4%);
+  }
+  to {
+    transform: translateX(4%);
+  }
+}
+
+@keyframes moodTwinkle {
+  from {
+    opacity: 0.32;
+  }
+  to {
+    opacity: 0.58;
+  }
+}
+
+@keyframes moodAurora {
+  from {
+    opacity: 0.65;
+    transform: rotate(-12deg) translateX(-3%);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(-9deg) translateX(3%);
+  }
+}
+
+/* ============================================================
+   响应式
+   ============================================================ */
+@media (max-height: 780px) and (min-width: 861px) {
+  #mood-root {
+    padding: 14px;
+  }
+
+  .mood-card {
+    height: calc(100vh - 28px);
+    height: calc(100dvh - 28px);
+  }
+
+  .mood-side {
+    padding: 24px 24px 20px;
+  }
+
+  .mood-side-glyph {
+    font-size: clamp(98px, 16vh, 142px);
+  }
+
+  .mood-panel-head {
+    padding-top: 16px;
+  }
+
+  .mood-panel-body {
+    padding-top: 16px;
+  }
+
+  .mood-panel-foot {
+    padding-bottom: 18px;
+  }
+
+  .mood-worlds {
+    margin: 14px 0 16px;
+  }
+
+  .mood-choice {
+    min-height: 134px;
+  }
+}
+
+@media (max-width: 860px) {
+  #mood-root {
+    padding: 12px;
+  }
+
+  .mood-card {
+    display: flex;
+    flex-direction: column;
+    width: min(680px, 100%);
+    height: calc(100vh - 24px);
+    height: calc(100dvh - 24px);
+    border-radius: 24px;
+  }
+
+  .mood-side {
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 0;
+    padding: 13px 20px;
+    border-right: 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .mood-side-orbit,
+  .mood-side-eyebrow,
+  .mood-side-en,
+  .mood-side-name,
+  .mood-side-desc,
+  .mood-side-steps,
+  .mood-side-foot {
+    display: none;
+  }
+
+  .mood-side-main {
+    display: flex;
+    align-items: center;
+    margin: 0;
+    padding: 0;
+  }
+
+  .mood-side-glyph {
+    margin: 0;
+    font-size: 34px;
+    line-height: 1;
+    text-shadow: 0 0 28px rgba(var(--md-accent-rgb), 0.35);
+  }
+
+  .mood-panel {
+    flex: 1 1 auto;
+  }
+
+  .mood-panel::before {
+    display: none;
+  }
+
+  .mood-panel-head {
+    padding: 14px 20px 0;
+    min-height: 34px;
+  }
+
+  .mood-panel-body {
+    padding: 18px 20px 4px;
+  }
+
+  .mood-panel-foot {
+    padding: 10px 20px 18px;
+  }
+}
+
+@media (max-width: 620px) {
+  .mood-brand-copy small {
+    display: none;
+  }
+
+  .mood-panel-meta {
+    gap: 7px;
+    font-size: 9.5px;
+    letter-spacing: 0.1em;
+  }
+
+  .mood-hero-title {
+    font-size: clamp(34px, 9.6vw, 46px);
+  }
+
+  .mood-lead {
+    margin-bottom: 18px;
+    font-size: 13px;
+    line-height: 1.8;
+  }
+
+  .mood-worlds {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: 16px 0 18px;
+  }
+
+  .mood-world {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 10px;
+    min-height: 70px;
+    padding: 10px 11px;
+  }
+
+  .mood-world-glyph {
+    font-size: 23px;
+  }
+
+  .mood-world-meta small {
+    white-space: normal;
+  }
+
+  .mood-section-title {
+    font-size: 27px;
+  }
+
+  .mood-choice-grid {
+    gap: 10px;
+  }
+
+  .mood-choice {
+    min-height: 138px;
+    padding: 13px 13px 12px;
+    border-radius: 17px;
+  }
+
+  .mood-choice-top {
+    margin-bottom: 10px;
+  }
+
+  .mood-choice-icon {
+    width: 36px;
+    height: 36px;
+  }
+
+  .mood-choice-icon svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .mood-choice-label {
+    gap: 7px;
+  }
+
+  .mood-choice-label strong {
+    font-size: 22px;
+  }
+
+  .mood-choice-desc {
+    font-size: 11.5px;
+    line-height: 1.65;
+  }
+
+  .mood-quiz-meter {
+    gap: 9px;
+    margin-bottom: 22px;
+    font-size: 9.5px;
+  }
+
+  .mood-question-title {
+    font-size: 25px;
+  }
+
+  .mood-options {
+    margin-top: 20px;
+  }
+
+  .mood-option {
+    gap: 12px;
+    padding: 14px;
+    border-radius: 16px;
+  }
+
+  .mood-option-copy strong {
+    font-size: 14px;
+  }
+
+  .mood-option-copy small {
+    font-size: 11.5px;
+    line-height: 1.65;
+  }
+
+  .mood-option-arrow {
+    display: none;
+  }
+
+  .mood-option-hint {
+    margin-top: 13px;
+    font-size: 10px;
+  }
+
+  .mood-result-head {
+    flex-wrap: wrap;
+    gap: 14px;
+  }
+
+  .mood-result-title {
+    font-size: 34px;
+  }
+
+  .mood-type span {
+    width: 38px;
+    height: 48px;
+    font-size: 20px;
+  }
+
+  .mood-result-desc {
+    margin-top: 14px;
+    font-size: 12.5px;
+  }
+
+  .mood-result-grid {
+    grid-template-columns: 1fr;
+    margin-top: 16px;
+  }
+
+  .mood-traits {
+    gap: 10px;
+    padding: 14px;
+  }
+
+  .mood-stop {
+    padding: 14px;
+  }
+
+  .mood-disclaimer {
+    margin-top: 12px;
+    font-size: 9.5px;
+  }
+
+  .mood-btn {
+    height: 42px;
+    padding: 0 16px;
+    font-size: 12px;
+  }
+
+  .mood-btn-text {
+    height: 38px;
+    padding: 0 4px;
+  }
+
+  .mood-foot-hint {
+    font-size: 10px;
+  }
+
+}
+
+@media (max-width: 720px) {
+  .mood-toast {
+    top: calc(46vh + 24px);
+  }
+}
+
+@media (max-width: 380px) {
+  .mood-choice-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .mood-hero-title {
+    font-size: 32px;
+  }
+
+  .mood-panel-body {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .mood-panel-head {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .mood-panel-foot {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .mood-side {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #mood-root,
+  #mood-root *,
+  .mood-toast,
+  .mood-trigger,
+  .mood-atmosphere::before,
+  .mood-atmosphere::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  .mood-atmosphere::before,
+  .mood-atmosphere::after {
+    animation: none !important;
+  }
+}

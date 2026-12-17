@@ -64,16 +64,17 @@ python tools/build_terrain.py    # 可选：DEM 高程 + 压平遮罩 -> js/terr
 xmu-campus-3d/
 ├── index.html            页面结构
 ├── css/
-│   └── style.css         界面样式
+│   ├── style.css         界面样式（含天气面板）
+│   └── mood.css          心境测试弹层与主题氛围（由 mood.js 自动注入）
 ├── js/
 │   ├── data.js           校园数据（建筑、道路折线、湖面、运动场、球场、绿地、地下空间）
 │   ├── footprints.js     无名称背景建筑轮廓（生成文件）
 │   ├── named_footprints.js  命名建筑的真实轮廓、孔洞与锚点（生成文件）
 │   ├── terrain.js        由真实 DEM 生成的地形高度网格 window.TERRAIN（生成文件）
 │   ├── scene.js          Three.js 场景、建模、相机动画、筛选、自由移动
-│   ├── theme.js          心情 -> 天空/雾/灯光/水色/UI accent
-│   ├── weather.js        天气系统（空模块，prestoq 实现）
-│   ├── mood.js           心情测试（空模块，Polothen 实现）
+│   ├── theme.js          心情 -> CSS 氛围 / UI accent / 天气与时段映射
+│   ├── weather.js        天气系统：7 种天气 × 3 个时段（prestoq）
+│   ├── mood.js           心情测试 + MBTI 风格漫游人格（Polothen）
 │   ├── interaction.js    鼠标点击拾取建筑
 │   └── main.js           面板、搜索、信息卡等页面逻辑
 ├── vendor/
@@ -160,10 +161,10 @@ xmu-campus-3d/
 
 ## AI 使用说明
 
-本项目在任课教师允许借助 AI 的前提下完成。我们使用 Claude Code 辅助生成初始项目骨架与部分代码；团队三名成员逐行阅读、运行、修改并理解了全部代码，并能在演示视频中解释每个模块的作用。
+本项目在任课教师允许借助 AI 的前提下完成。我们使用 Claude Code 辅助生成初始项目骨架与部分代码，并使用 DeepSeek Harness 辅助实现心情测试模块；团队三名成员逐行阅读、运行、修改并理解了全部代码，并能在演示视频中解释每个模块的作用。
 
-- 使用的工具：Claude Code
-- AI 参与的部分：项目骨架、Three.js 场景初始化、交互与搜索逻辑
+- 使用的工具：Claude Code、DeepSeek Harness
+- AI 参与的部分：项目骨架、Three.js 场景初始化、交互与搜索逻辑；心情测试模块（`js/mood.js`、`js/theme.js`、`css/mood.css`）的界面、问卷逻辑与主题联调
 - 我们自己的验证方式：本地运行、逐模块修改测试、在演示前互相提问
 - 未从其他仓库复制完整项目代码（参考思路的项目见下方）
 
@@ -195,12 +196,66 @@ xmu-campus-3d/
 
 ```js
 Theme.apply(mood);                  // mood: calm | energetic | night | curious
+Theme.get(mood);                    // 读取主题配置（含对应天气与时段）
 Weather.init(scene, camera);
-Weather.set("rain", 1);             // clear | rain | snow | fog | storm
+Weather.set("rain", 1);             // clear | cloudy | rain | storm | snow | fog | meteor
+Weather.setTime("night");           // day | dusk | night
 Weather.update(dt);                 // scene.js 的渲染循环会自动调用
-Mood.init(function (mood) {});      // 测试结束回调 Theme.apply
-Mood.open(); Mood.close(); Mood.get(); Mood.finish(mood);
+Weather.getCurrent();               // { type, time, intensity }
+Mood.init(function (mood) {});      // 首次进入自动打开；测试结束回调 Theme.apply
+Mood.open(); Mood.close(); Mood.get(); Mood.getProfile(); Mood.finish(mood);
 ```
+
+## 天气系统（`js/weather.js`）
+
+左侧面板里多了一块“天气场景”，7 种天气 × 3 个时段可以任意组合，切换时按 `1 - e^(-dt*3.4)` 平滑过渡，不会硬切。
+
+| 天气 | id | 视觉表现 |
+| --- | --- | --- |
+| 晴天 | `clear` | 通透天空、日月、少量薄云 |
+| 阴天 | `cloudy` | 灰白天空、云量增加、光照变平 |
+| 雨天 | `rain` | 1500 条雨丝，带风偏 |
+| 雷暴 | `storm` | 更密的雨 + 闪电（点光源闪烁 + 天空闪白） |
+| 雪天 | `snow` | 1100 片雪花，左右摇摆下落 |
+| 大雾 | `fog` | 雾距压到 120–430，远景整片消失 |
+| 流星雨 | `meteor` | 星空加强 + 随机流星（带拖尾） |
+
+时段 `day` / `dusk` / `night` 影响天空渐变配色、雾色、日月位置与大小、星空亮度和灯光强度；进入页面时按本地时间自动选（7–17 点白天、17–19 点黄昏、其余夜晚）。
+
+实现要点：
+
+- 天空穹顶用 `ShaderMaterial` 做**屏幕纵向渐变**：相机默认从 `(0, 260, 250)` 俯视，地平线落在屏幕外，按几何高度算渐变会几乎只剩一个颜色。
+- 日月、流星按相机基向量摆在视野内，任何俯仰角都能看见；星空只分布在地平线以上。
+- `y = -2` 处铺了一块跟随雾色的“地平线延伸板”，用来消除场景地面（700×600）在斜视角下的硬边；材质是 `FrontSide`，从地底往上看会被剔除，不影响“转到地下”。
+- 深链接：`#w=rain&t=night` 可以直接分享某个场景，点天气 chip 时也会同步 URL（`history.replaceState`）。
+- 性能：雨、雪、星、流星都是一次性建好的 `Points` / `LineSegments`，逐帧只改 position 属性，不重建几何体。
+
+## 心境测试与漫游人格（`js/mood.js` + `js/theme.js`）
+
+点开页面首先进入全屏的“心境测试”浮层，不需要注册，结果只保存在当前浏览器。流程如下：
+
+1. 先选一种此刻的心境：静（平静）、燃（雀跃）、夜（夜行）、探（好奇）。
+2. 再回答 8 道 MBTI 风格的轻量偏好题（每个维度 2 题，第 2 题权重更高）。
+3. 生成 4 字母 MBTI 风格类型、16 种漫游人格之一、四个维度的偏好条，以及你的“推荐第一站”。
+4. 点击“走进我的翔安”后，地图切换对应的天气与时段，镜头自动飞到推荐建筑并打开信息卡。
+
+四套心境与场景的对应关系：
+
+| 心境 | 主题 | 天气（`Weather.set`） | 时段（`Weather.setTime`） |
+| --- | --- | --- | --- |
+| 平静 | 湖畔微风 | 大雾 `fog` | 白天 `day` |
+| 雀跃 | 日光旷野 | 晴天 `clear` | 白天 `day` |
+| 夜行 | 霓虹夜航 | 雨天 `rain` | 夜晚 `night` |
+| 好奇 | 初雪秘境 | 雪天 `snow` | 黄昏 `dusk` |
+
+实现要点：
+
+- 结果写入 `localStorage.campusMood`（兼容旧接口）和 `localStorage.campusMoodProfile`（完整结果）；下次打开自动恢复对应主题，左侧面板的“今日心境”按钮可查看结果或重新测试。
+- `Theme.apply(mood)` 会调用 `Scene3D.applyTheme()`、`Weather.setTime()`、`Weather.set()`，并设置 `--accent` 与 CSS 氛围层；如果天气模块未加载，会退回 `Scene3D` 的基础主题参数。
+- 测试弹层使用独立样式 `css/mood.css`，由 `js/mood.js` 自动注入，`index.html` 不需要额外改动。
+- 打开测试时，会拦截 WASD / 方向键 / Q / E / Shift，避免误操作地图的新自由移动；关闭后恢复。
+- 支持 Esc / 点击遮罩关闭、Tab 焦点循环、`1 / 2` 选择偏好题、`1–4` 选择心境；首次进入若中途关闭，可从左侧“测一测此刻的心境”重新打开。
+- MBTI 风格测试是轻量娱乐向偏好测试，不是官方 MBTI 测评，也不构成心理诊断。
 
 ## 验收清单
 
