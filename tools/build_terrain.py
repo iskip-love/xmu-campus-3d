@@ -39,8 +39,8 @@ M_LAT = 110540.0
 
 Z = 15
 # Grid covers a wider area than the 700x600 ground plane so hills frame the map.
-X0, X1 = -420.0, 420.0
-Z0, Z1 = -360.0, 360.0
+X0, X1 = -296.0, 224.0
+Z0, Z1 = -200.0, 220.0
 STEP = 4.0
 
 E_BASE_M = 10.0      # low campus datum (south campus is ~8-10 m)

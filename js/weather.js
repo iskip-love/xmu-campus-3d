@@ -141,7 +141,7 @@
   var RAIN_COUNT = 1500;
   var SNOW_COUNT = 1100;
   var STAR_COUNT = 1700;
-  var CLOUD_COUNT = 8;
+  var CLOUD_COUNT = 7;
   var METEOR_COUNT = 7;
   var AREA = 360;      // 粒子分布半径（约等于校园尺度）
   var SKY_R = 1400;    // 天空穹顶半径（相机 far=2000）
@@ -607,7 +607,7 @@
 
   /* ---------------- 云层 ---------------- */
 
-  // 画一张“多团云朵叠在一起”的贴图，比单个圆形光斑更像云
+  // 画一张“多团云朵叠在一起”的贴图，边缘更柔、底部更淡，像自然的高空薄云
   function makeCloudTexture() {
     var w = 512, h = 256;
     var canvas = document.createElement("canvas");
@@ -615,17 +615,24 @@
     canvas.height = h;
     var ctx = canvas.getContext("2d");
 
-    // [cx, cy, rx, ry] 归一化坐标：底部较平、顶部凸起的蓬松云
+    // [cx, cy, rx, ry] 归一化坐标：横向舒展、顶部起伏、底部渐淡
     var puffs = [
-      [0.28, 0.62, 0.17, 0.20],
-      [0.40, 0.50, 0.19, 0.26],
-      [0.52, 0.44, 0.21, 0.28],
-      [0.63, 0.50, 0.17, 0.24],
-      [0.73, 0.60, 0.15, 0.19],
-      [0.45, 0.66, 0.26, 0.22],
-      [0.60, 0.68, 0.22, 0.20],
-      [0.33, 0.70, 0.18, 0.16],
-      [0.70, 0.70, 0.16, 0.16]
+      [0.16, 0.68, 0.12, 0.14],
+      [0.24, 0.62, 0.15, 0.18],
+      [0.32, 0.54, 0.17, 0.22],
+      [0.41, 0.48, 0.19, 0.25],
+      [0.50, 0.45, 0.20, 0.26],
+      [0.59, 0.48, 0.18, 0.24],
+      [0.67, 0.54, 0.17, 0.21],
+      [0.75, 0.60, 0.15, 0.18],
+      [0.84, 0.66, 0.12, 0.14],
+      [0.36, 0.68, 0.21, 0.17],
+      [0.49, 0.72, 0.25, 0.17],
+      [0.62, 0.68, 0.21, 0.16],
+      [0.74, 0.72, 0.16, 0.13],
+      [0.28, 0.74, 0.16, 0.12],
+      [0.55, 0.38, 0.12, 0.16],
+      [0.46, 0.40, 0.11, 0.15]
     ];
 
     puffs.forEach(function (p) {
@@ -635,9 +642,9 @@
       var ry = p[3] * h;
       var r = Math.max(rx, ry);
       var g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-      g.addColorStop(0, "rgba(255,255,255,1)");
-      g.addColorStop(0.45, "rgba(255,255,255,0.95)");
-      g.addColorStop(0.80, "rgba(250,253,255,0.72)");
+      g.addColorStop(0, "rgba(255,255,255,0.55)");
+      g.addColorStop(0.45, "rgba(255,255,255,0.42)");
+      g.addColorStop(0.78, "rgba(250,253,255,0.20)");
       g.addColorStop(1, "rgba(245,250,255,0)");
 
       ctx.save();
@@ -650,6 +657,17 @@
       ctx.fill();
       ctx.restore();
     });
+
+    // 顶部略实、底部逐渐透明，形成自然的云底
+    var mask = ctx.createLinearGradient(0, 0, 0, h);
+    mask.addColorStop(0, "rgba(0,0,0,0.95)");
+    mask.addColorStop(0.55, "rgba(0,0,0,0.8)");
+    mask.addColorStop(0.82, "rgba(0,0,0,0.35)");
+    mask.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.globalCompositeOperation = "destination-in";
+    ctx.fillStyle = mask;
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = "source-over";
 
     return canvas;
   }
@@ -671,20 +689,20 @@
     S.cloudCtx = cvs.getContext("2d");
     S.cloudImg = img;
 
-    // 阈值越低越容易露脸：晴天只露最淡的 1~2 朵，阴天 7~8 朵全露，雨天/雷暴最浓
-    var thresholds = [0.12, 0.20, 0.28, 0.36, 0.44, 0.52, 0.60, 0.68];
+    // 阈值越低越容易露脸：晴天只露最淡的 1 朵，阴天 5~6 朵，雨天/雷暴最浓
+    var thresholds = [0.16, 0.32, 0.46, 0.60, 0.72, 0.84, 0.92];
 
     for (var i = 0; i < CLOUD_COUNT; i++) {
       S.clouds.push({
-        // 屏幕空间锚点：u -1.15 左缘外 ~ 1.15 右缘外；v 从屏幕顶部往下占屏高的比例
+        // 屏幕空间锚点：u -1.15 左缘外 ~ 1.15 右缘外；v 集中在画面顶部天空带，不遮挡校园主体
         u: rand(-1.1, 1.1),
-        v: rand(0.03, 0.30),
+        v: rand(0.055, 0.115),
         // 宽度占当前画面宽度的比例，保证不同分辨率/窗口大小下观感一致
-        sizeF: rand(0.14, 0.26),
-        aspect: rand(0.30, 0.40),
-        alpha: rand(0.62, 0.95),
-        // 每秒横移的屏宽比例，缓慢飘动（8 朵云不会扎堆）
-        speed: rand(0.008, 0.020),
+        sizeF: rand(0.10, 0.20),
+        aspect: rand(0.26, 0.36),
+        alpha: rand(0.28, 0.52),
+        // 每秒横移的屏宽比例，缓慢飘动
+        speed: rand(0.004, 0.012),
         bob: rand(0, Math.PI * 2),
         threshold: thresholds[i % thresholds.length]
       });
@@ -736,7 +754,7 @@
       var x = (c.u * 0.5 + 0.5) * W - w / 2;
       var y = (c.v + Math.sin(S.elapsed * 0.35 + c.bob) * 0.012) * H - h / 2;
 
-      ctx.globalAlpha = Math.min(1, vis) * c.alpha * (1 - 0.55 * env.nightness);
+      ctx.globalAlpha = Math.min(1, vis) * c.alpha * (1 - 0.45 * env.nightness);
       ctx.drawImage(S.cloudTinted, x, y, w, h);
     });
     ctx.globalAlpha = 1;
@@ -1314,6 +1332,12 @@
     }, false);
   }
 
+  function pushSceneFX() {
+    if (window.Scene3D && typeof Scene3D.setWeatherFX === "function") {
+      Scene3D.setWeatherFX({ rain: S.cur.rain, snow: S.cur.snow, wet: S.cur.wet });
+    }
+  }
+
   function update(dt) {
     if (!S.ready) return;
 
@@ -1326,10 +1350,12 @@
     }
     S.target = compose(S.type, S.phase);
 
-    var k = 1 - Math.exp(-dt * 3.4);
+    // 稍慢的指数过渡，让天气/时段切换更柔和连贯
+    var k = 1 - Math.exp(-dt * 2.2);
     lerpEnv(S.cur, S.target, k);
 
     applyEnv(S.cur);
+    pushSceneFX();
 
     // 云飘动：2D 叠加层绘制（自适应窗口大小）
     drawClouds(dt);

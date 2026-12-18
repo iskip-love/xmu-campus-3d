@@ -85,6 +85,10 @@ await send("Emulation.setDeviceMetricsOverride", {
 await send("Page.navigate", { url });
 await sleep(3500);
 
+// dismiss mood onboarding modal if it auto-opened so map screenshots are unobstructed
+await evaluate(`(() => { const btn = document.querySelector('[data-action="skip"], .mood-close'); if (btn) btn.click(); })()`);
+await sleep(700);
+
 const report = await evaluate(`(() => {
   const meshes = [];
   const scene = Scene3D.getScene();
@@ -176,8 +180,21 @@ await evaluate(`(() => {
   });
 })()`);
 
-// capture default view
+// capture clear/day and cloudy/day for cloud review
+await evaluate(`Weather.set("clear", 1); Weather.setTime("day");`);
+await sleep(1400);
 await shot("cdp_default.png");
+await evaluate(`Weather.set("cloudy", 1); Weather.setTime("day");`);
+await sleep(1800);
+await shot("cdp_cloudy.png");
+await evaluate(`Weather.set("snow", 1); Weather.setTime("day");`);
+await sleep(2200);
+await shot("cdp_snow.png");
+await evaluate(`Weather.set("rain", 1); Weather.setTime("day");`);
+await sleep(2200);
+await shot("cdp_rain.png");
+await evaluate(`Weather.set("clear", 1); Weather.setTime("day");`);
+await sleep(1500);
 
 // toggle xray
 await evaluate(`document.getElementById("xray-toggle").click()`);

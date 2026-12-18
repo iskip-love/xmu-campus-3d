@@ -28,6 +28,15 @@
     lakeLabelAdded: false,
     fish: null,
     swans: null,
+    parkingLots: null,
+    fillBlockers: null,
+    traffic: null,
+    roofMats: null,
+    roadBase: null,
+    greenMats: [],
+    leafMats: [],
+    weatherFX: { rain: 0, snow: 0, wet: 0 },
+    appliedFX: { rain: -1, snow: -1, wet: -1 },
     moveKeys: {},
     moveVel: null,
     elapsed: 0,
@@ -35,8 +44,15 @@
     hemi: null
   };
 
-  var GROUND_W = 700;
-  var GROUND_D = 600;
+  // 地图裁剪后的地面范围（场景单位）：只保留校园及紧邻外围道路/山体，去掉大片空地
+  var GROUND_X0 = -255;
+  var GROUND_X1 = 185;
+  var GROUND_Z0 = -160;
+  var GROUND_Z1 = 178;
+  var GROUND_W = GROUND_X1 - GROUND_X0;
+  var GROUND_D = GROUND_Z1 - GROUND_Z0;
+  var GROUND_CX = (GROUND_X0 + GROUND_X1) / 2;
+  var GROUND_CZ = (GROUND_Z0 + GROUND_Z1) / 2;
   var METERS_PER_UNIT = 6.65;
   var LAKE_BANK = 0.22;                                       // 岸顶到水面高差（约 1.5m）
   var LAKE_WATER_DEPTH = 3.0 / METERS_PER_UNIT;               // 平均水深 3m
@@ -45,6 +61,12 @@
   var LAKE_CELL = 1.15;                                       // 湖底地形网格最大边长（约 7.6m）
   var BASE_EMISSIVE = 0x0b2a33;
   var SELECTED_EMISSIVE = 0x2fd8ff;
+  var FX_SNOW_ROOF = new THREE.Color(0xf3f8fb);
+  var FX_SNOW_GREEN = new THREE.Color(0xcfe2dc);
+  var FX_SNOW_LEAF = new THREE.Color(0xd8ebe6);
+  var FX_SNOW_ROAD = new THREE.Color(0xcbd6da);
+  var FX_TERRAIN_EM = new THREE.Color(0x041618);
+  var FX_SNOW_TERRAIN_EM = new THREE.Color(0x9fb8c2);
 
   /* ---------------- 初始化 ---------------- */
   function init(container) {
@@ -60,7 +82,7 @@
       0.1,
       2000
     );
-    camera.position.set(0, 260, 250);
+    camera.position.set(-5, 245, 240);
 
     var renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -92,7 +114,8 @@
     var ground = new THREE.Mesh(
       new THREE.PlaneGeometry(GROUND_W, GROUND_D),
       new THREE.MeshStandardMaterial({
-        color: 0x13171a,
+        color: 0x1d2225,
+        map: makeGroundTexture(),
         roughness: 0.9,
         metalness: 0.15,
         transparent: true,
@@ -102,32 +125,20 @@
       })
     );
     ground.rotation.x = -Math.PI / 2;
+    ground.position.set(GROUND_CX, 0, GROUND_CZ);
     ground.renderOrder = -4;
     state.scene = scene;
     state.ground = ground;
     scene.add(ground);
 
-    // 霓虹网格在 build(data) 里按湖面挖空后生成（见 buildGrid）
-
-    // 地块体积线框，暗示“悬浮地层”
-    var volume = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(GROUND_W, 2, GROUND_D)),
-      new THREE.LineBasicMaterial({
-        color: 0x1a5f70,
-        transparent: true,
-        opacity: 0.35
-      })
-    );
-    volume.position.y = -1;
-    scene.add(volume);
-
+    // 成品画面不画开发用的地面网格与体积线框
     var controls = new THREE.OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.minDistance = 8;
     controls.maxDistance = 1400;
     controls.maxPolarAngle = Math.PI;
-    controls.target.set(0, 0, 20);
+    controls.target.set(-18, 0, 12);
     controls.zoomSpeed = 1.1;
 
     state.camera = camera;
@@ -214,6 +225,37 @@
     moveDelta.set(nx - cam.position.x, ny - cam.position.y, nz - cam.position.z);
     cam.position.add(moveDelta);
     state.controls.target.add(moveDelta);
+  }
+
+  /* ---------------- 铺装底面贴图 ---------------- */
+  function makeGroundTexture() {
+    var c = document.createElement("canvas");
+    c.width = c.height = 256;
+    var ctx = c.getContext("2d");
+    ctx.fillStyle = "#cfd3d3";
+    ctx.fillRect(0, 0, 256, 256);
+    var rnd = mulberry32(20261220);
+    for (var i = 0; i < 1800; i++) {
+      var x = rnd() * 256;
+      var y = rnd() * 256;
+      var s = 1 + rnd() * 2.2;
+      var v = 176 + Math.floor(rnd() * 62);
+      ctx.fillStyle = "rgba(" + v + "," + v + "," + (v + 2) + ",0.32)";
+      ctx.fillRect(x, y, s, s);
+    }
+    // 淡淡的铺装分缝
+    ctx.strokeStyle = "rgba(118,124,126,0.28)";
+    ctx.lineWidth = 1;
+    for (var p = 0; p < 256; p += 64) {
+      ctx.beginPath(); ctx.moveTo(p + 0.5, 0); ctx.lineTo(p + 0.5, 256); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, p + 0.5); ctx.lineTo(256, p + 0.5); ctx.stroke();
+    }
+    var tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(0.12, 0.12);
+    tex.encoding = THREE.sRGBEncoding;
+    tex.anisotropy = 4;
+    return tex;
   }
 
   /* ---------------- 形状工具 ---------------- */
@@ -402,6 +444,7 @@
   }
 
   function buildRoads(roads) {
+    state.roadBase = [];
     var groups = {};
     (roads || []).forEach(function (r) {
       if (!r.pts || r.pts.length < 2) return;
@@ -446,6 +489,13 @@
       mesh.renderOrder = cls === "path" ? 2 : 1;
       state.scene.add(mesh);
       state.roadMeshes.push(mesh);
+      state.roadBase.push({
+        mat: mat,
+        color: mat.color.clone(),
+        roughness: mat.roughness,
+        metalness: mat.metalness,
+        emissiveIntensity: mat.emissiveIntensity
+      });
 
       // 车行道标线：两侧边线 + 中央虚线
       if (cls === "road" || cls === "cycle") {
@@ -479,14 +529,15 @@
     });
     // 形状坐标 (x, -z)：外框按逆时针给出，湖面多边形作为孔洞
     var rect = [
-      [-GROUND_W / 2, -GROUND_D / 2],
-      [-GROUND_W / 2, GROUND_D / 2],
-      [GROUND_W / 2, GROUND_D / 2],
-      [GROUND_W / 2, -GROUND_D / 2]
+      [GROUND_X0, GROUND_Z0],
+      [GROUND_X0, GROUND_Z1],
+      [GROUND_X1, GROUND_Z1],
+      [GROUND_X1, GROUND_Z0]
     ];
     var shape = makeShape(rect, holes);
     state.ground.geometry.dispose();
     state.ground.geometry = new THREE.ShapeGeometry(shape);
+    state.ground.position.set(0, 0, 0);
   }
 
   function buildGrid(lakes) {
@@ -540,16 +591,16 @@
 
     var basePos = [];
     var centerPos = [];
-    var extentX = GROUND_W / 2;
-    var extentZ = GROUND_D / 2;
     var step = 10;
-    for (var x = -extentX + 10; x < extentX; x += step) {
+    var startX = Math.ceil(GROUND_X0 / step) * step;
+    var startZ = Math.ceil(GROUND_Z0 / step) * step;
+    for (var x = startX; x <= GROUND_X1; x += step) {
       var i = Math.round(x);
-      emitLine(x, -extentZ, x, extentZ, i === 0 ? centerPos : basePos);
+      emitLine(x, GROUND_Z0, x, GROUND_Z1, i === 0 ? centerPos : basePos);
     }
-    for (var z = -extentZ + 10; z < extentZ; z += step) {
+    for (var z = startZ; z <= GROUND_Z1; z += step) {
       var j = Math.round(z);
-      emitLine(-extentX, z, extentX, z, j === 0 ? centerPos : basePos);
+      emitLine(GROUND_X0, z, GROUND_X1, z, j === 0 ? centerPos : basePos);
     }
 
     function addGridLines(pos, color) {
@@ -1175,18 +1226,11 @@
 
     var positions = [];
     var colors = [];
-    var contourPositions = [];
 
     function pushVertex(x, y, z) {
       positions.push(x, y, z);
       var c = colorAt(y, x, z);
       colors.push(c.r, c.g, c.b);
-    }
-
-    function contourCross(x1, z1, v1, x2, z2, v2, level, out) {
-      if ((v1 < level) === (v2 < level)) return;
-      var t = (level - v1) / (v2 - v1);
-      out.push(x1 + (x2 - x1) * t, z1 + (z2 - z1) * t);
     }
 
     for (var iz = 0; iz < rows - 1; iz++) {
@@ -1210,23 +1254,6 @@
           pushVertex(xb, hB, za);
           pushVertex(xa, hC, zb);
           pushVertex(xb, hD, zb);
-        }
-
-        var cellMax = Math.max(hA, hB, hC, hD);
-        if (cellMax > 1.6) {
-          for (var level = 2.0; level <= cellMax; level += 2.0) {
-            var pts = [];
-            contourCross(xa, za, hA, xb, za, hB, level, pts);
-            contourCross(xb, za, hB, xb, zb, hD, level, pts);
-            contourCross(xb, zb, hD, xa, zb, hC, level, pts);
-            contourCross(xa, zb, hC, xa, za, hA, level, pts);
-            if (pts.length >= 4) {
-              contourPositions.push(pts[0], level + 0.03, pts[1], pts[2], level + 0.03, pts[3]);
-              if (pts.length >= 8) {
-                contourPositions.push(pts[4], level + 0.03, pts[5], pts[6], level + 0.03, pts[7]);
-              }
-            }
-          }
         }
       }
     }
@@ -1253,23 +1280,6 @@
     mesh.renderOrder = -3;
     state.scene.add(mesh);
     state.terrainMesh = mesh;
-
-    if (contourPositions.length) {
-      var cGeo = new THREE.BufferGeometry();
-      cGeo.setAttribute("position", new THREE.Float32BufferAttribute(contourPositions, 3));
-      var contours = new THREE.LineSegments(
-        cGeo,
-        new THREE.LineBasicMaterial({
-          color: 0x72cfa6,
-          transparent: true,
-          opacity: 0.22,
-          depthWrite: false
-        })
-      );
-      contours.name = "terrain-contours";
-      contours.renderOrder = -2;
-      state.scene.add(contours);
-    }
   }
 
   /* ---------------- 绿地 / 植被底色 ---------------- */
@@ -1283,6 +1293,7 @@
   };
 
   function buildGreenPatches(greens) {
+    state.greenMats = [];
     (greens || []).forEach(function (g) {
       if (!g.poly || g.poly.length < 3) return;
       var mat = new THREE.MeshStandardMaterial({
@@ -1296,6 +1307,7 @@
         emissive: new THREE.Color(0x061c18),
         emissiveIntensity: 0.35
       });
+      state.greenMats.push({ mat: mat, base: mat.color.clone() });
       var patch = new THREE.Mesh(new THREE.ShapeGeometry(makeShape(g.poly)), mat);
       patch.rotation.x = -Math.PI / 2;
       patch.position.y = 0.026;
@@ -2006,17 +2018,636 @@
     });
   }
 
+  /* ---------------- 空地补充：停车场 + 口袋绿地 ---------------- */
+  function buildCampusFill(data) {
+    state.parkingLots = [];
+    state.fillBlockers = [];
+    state.parkingLines = [];
+    var rand = mulberry32(20261217);
+
+    var rects = [];
+    (data.buildings || []).forEach(function (b) {
+      rects.push([b.x - b.w / 2 - 0.9, b.x + b.w / 2 + 0.9, b.z - b.d / 2 - 0.9, b.z + b.d / 2 + 0.9]);
+    });
+    (window.FOOTPRINTS || []).forEach(function (g) {
+      if (!g.poly) return;
+      var bb = bboxOf(g.poly);
+      rects.push([bb[0] - 0.7, bb[1] + 0.7, bb[2] - 0.7, bb[3] + 0.7]);
+    });
+    var featureRects = [];
+    (data.fields || []).forEach(function (f) {
+      if (!f.poly) return;
+      var bb = bboxOf(f.poly);
+      featureRects.push([bb[0] - 0.8, bb[1] + 0.8, bb[2] - 0.8, bb[3] + 0.8]);
+    });
+    (data.courts || []).forEach(function (c) {
+      if (!c.poly) return;
+      var bb = bboxOf(c.poly);
+      featureRects.push([bb[0] - 0.8, bb[1] + 0.8, bb[2] - 0.8, bb[3] + 0.8]);
+    });
+    var lakeItems = (data.lakes || []).filter(function (l) { return l.poly && l.poly.length >= 3; }).map(function (l) {
+      var bb = bboxOf(l.poly);
+      return { poly: l.poly, bb: bb };
+    });
+    var greenItems = (data.greens || []).filter(function (g) { return g.poly && g.poly.length >= 3; }).map(function (g) {
+      return { poly: g.poly, bb: bboxOf(g.poly) };
+    });
+    var roadSegs = [];
+    (data.roads || []).forEach(function (r) {
+      if (!r.pts || r.pts.length < 2) return;
+      var half = (r.w || 1) / 2 + 0.95;
+      for (var i = 0; i < r.pts.length - 1; i++) {
+        roadSegs.push([r.pts[i][0], r.pts[i][1], r.pts[i + 1][0], r.pts[i + 1][1], half]);
+      }
+    });
+
+    function inRect(x, z, rc) {
+      return x > rc[0] && x < rc[1] && z > rc[2] && z < rc[3];
+    }
+    function isFree(x, z) {
+      if (x < GROUND_X0 + 10 || x > GROUND_X1 - 10 || z < GROUND_Z0 + 10 || z > GROUND_Z1 - 10) return false;
+      if (terrainHeightAt(x, z) > 0.12) return false;
+      for (var i = 0; i < rects.length; i++) if (inRect(x, z, rects[i])) return false;
+      for (var j = 0; j < featureRects.length; j++) if (inRect(x, z, featureRects[j])) return false;
+      for (var k = 0; k < state.fillBlockers.length; k++) if (inRect(x, z, state.fillBlockers[k])) return false;
+      for (var l = 0; l < lakeItems.length; l++) {
+        var li = lakeItems[l];
+        if (x > li.bb[0] && x < li.bb[1] && z > li.bb[2] && z < li.bb[3] && pointInPoly(x, z, li.poly)) return false;
+      }
+      for (var g = 0; g < greenItems.length; g++) {
+        var gi = greenItems[g];
+        if (x > gi.bb[0] && x < gi.bb[1] && z > gi.bb[2] && z < gi.bb[3] && pointInPoly(x, z, gi.poly)) return false;
+      }
+      for (var s = 0; s < roadSegs.length; s++) {
+        var rs = roadSegs[s];
+        if (x > Math.min(rs[0], rs[2]) - rs[4] && x < Math.max(rs[0], rs[2]) + rs[4] &&
+            z > Math.min(rs[1], rs[3]) - rs[4] && z < Math.max(rs[1], rs[3]) + rs[4]) {
+          if (distanceToSegment(x, z, rs[0], rs[1], rs[2], rs[3]) < rs[4]) return false;
+        }
+      }
+      return true;
+    }
+
+    function rectFree(cx, cz, w, d) {
+      for (var ix = 0; ix <= 4; ix++) {
+        for (var iz = 0; iz <= 3; iz++) {
+          var px = cx + (ix / 4 - 0.5) * w;
+          var pz = cz + (iz / 3 - 0.5) * d;
+          if (!isFree(px, pz)) return false;
+        }
+      }
+      return true;
+    }
+
+    // 1) 停车场
+    var asphaltMat = new THREE.MeshStandardMaterial({
+      color: 0x1b1f22, roughness: 0.92, metalness: 0.08,
+      transparent: true, opacity: 0.96, depthWrite: false, side: THREE.DoubleSide,
+      emissive: new THREE.Color(0x050607), emissiveIntensity: 0.25
+    });
+
+    var lotTarget = 7;
+    var lotTries = 0;
+    while (state.parkingLots.length < lotTarget && lotTries < 900) {
+      lotTries++;
+      var lw = 7.5 + rand() * 4.5;
+      var ld = 3.3 + rand() * 1.5;
+      if (rand() < 0.35) { var tt = lw; lw = ld; ld = tt; }
+      var lcx = -210 + rand() * 360;
+      var lcz = -125 + rand() * 255;
+      if (!rectFree(lcx, lcz, lw, ld)) continue;
+
+      var lot = { x: lcx, z: lcz, w: lw, d: ld, spots: [] };
+      var x0 = lcx - lw / 2, x1 = lcx + lw / 2, z0 = lcz - ld / 2, z1 = lcz + ld / 2;
+      var fill = new THREE.Mesh(new THREE.ShapeGeometry(makeShape([[x0, z0], [x1, z0], [x1, z1], [x0, z1]])), asphaltMat);
+      fill.rotation.x = -Math.PI / 2;
+      fill.position.y = 0.050;
+      fill.renderOrder = 1;
+      state.scene.add(fill);
+
+      var stallW = 0.44, stallD = 0.95;
+      var lines = state.parkingLines;
+      function pline(ax, az, bx, bz) {
+        lines.push(ax, 0.059, az, bx, 0.059, bz);
+      }
+      if (lw >= ld) {
+        var n = Math.max(2, Math.floor((lw - 0.5) / stallW));
+        var startX = lcx - (n * stallW) / 2;
+        for (var k = 0; k <= n; k++) {
+          var lx = startX + k * stallW;
+          pline(lx, z0 + 0.15, lx, z0 + 0.15 + stallD);
+          pline(lx, z1 - 0.15, lx, z1 - 0.15 - stallD);
+        }
+        for (var k2 = 0; k2 < n; k2++) {
+          var sx = startX + (k2 + 0.5) * stallW;
+          lot.spots.push({ x: sx, z: z0 + 0.15 + stallD / 2, yaw: Math.PI / 2 });
+          lot.spots.push({ x: sx, z: z1 - 0.15 - stallD / 2, yaw: -Math.PI / 2 });
+        }
+      } else {
+        var n2 = Math.max(2, Math.floor((ld - 0.5) / stallW));
+        var startZ = lcz - (n2 * stallW) / 2;
+        for (var k3 = 0; k3 <= n2; k3++) {
+          var lz = startZ + k3 * stallW;
+          pline(x0 + 0.15, lz, x0 + 0.15 + stallD, lz);
+          pline(x1 - 0.15, lz, x1 - 0.15 - stallD, lz);
+        }
+        for (var k4 = 0; k4 < n2; k4++) {
+          var sz = startZ + (k4 + 0.5) * stallW;
+          lot.spots.push({ x: x0 + 0.15 + stallD / 2, z: sz, yaw: 0 });
+          lot.spots.push({ x: x1 - 0.15 - stallD / 2, z: sz, yaw: Math.PI });
+        }
+      }
+      state.parkingLots.push(lot);
+      var blk = [x0 - 0.5, x1 + 0.5, z0 - 0.5, z1 + 0.5];
+      state.fillBlockers.push(blk);
+      greenItems.push({ poly: [[x0 - 0.5, z0 - 0.5], [x1 + 0.5, z0 - 0.5], [x1 + 0.5, z1 + 0.5], [x0 - 0.5, z1 + 0.5]], bb: blk });
+    }
+
+    if (state.parkingLines.length) {
+      var pgeo = new THREE.BufferGeometry();
+      pgeo.setAttribute("position", new THREE.Float32BufferAttribute(state.parkingLines, 3));
+      var plines = new THREE.LineSegments(
+        pgeo,
+        new THREE.LineBasicMaterial({ color: 0xdde4e4, transparent: true, opacity: 0.42, depthWrite: false })
+      );
+      plines.renderOrder = 4;
+      state.scene.add(plines);
+    }
+
+    // 2) 口袋绿地（草地/小花园），同时加入 data.greens 让后续植被采样覆盖
+    var parkTarget = 12;
+    var parkAdded = 0;
+    var parkTries = 0;
+    while (parkAdded < parkTarget && parkTries < 1200) {
+      parkTries++;
+      var pcx = -210 + rand() * 360;
+      var pcz = -125 + rand() * 255;
+      var pr = 1.3 + rand() * 1.9;
+      var pr2 = pr * (0.65 + rand() * 0.45);
+      var pang = rand() * Math.PI;
+      var ca = Math.cos(pang), sa = Math.sin(pang);
+      var ok = isFree(pcx, pcz);
+      if (!ok) continue;
+      var pts = [];
+      for (var pi = 0; pi < 18 && ok; pi++) {
+        var a = pi / 18 * Math.PI * 2;
+        var rr = 0.86 + 0.14 * Math.sin(a * 3 + parkAdded);
+        var lx2 = Math.cos(a) * pr * rr;
+        var lz2 = Math.sin(a) * pr2 * rr;
+        var wx2 = pcx + lx2 * ca - lz2 * sa;
+        var wz2 = pcz + lx2 * sa + lz2 * ca;
+        if (!isFree(wx2, wz2)) ok = false;
+        pts.push([Math.round(wx2 * 10) / 10, Math.round(wz2 * 10) / 10]);
+      }
+      if (!ok) continue;
+      var areaM2 = 0;
+      for (var ai = 0; ai < pts.length; ai++) {
+        var q1 = pts[ai], q2 = pts[(ai + 1) % pts.length];
+        areaM2 += q1[0] * q2[1] - q2[0] * q1[1];
+      }
+      areaM2 = Math.abs(areaM2) / 2 * METERS_PER_UNIT * METERS_PER_UNIT;
+      var kind = rand() < 0.55 ? "grass" : "garden";
+      var green = { kind: kind, poly: pts, area: Math.round(areaM2) };
+      data.greens.push(green);
+      greenItems.push({ poly: pts, bb: bboxOf(pts) });
+      parkAdded++;
+    }
+  }
+
+  /* ---------------- 车辆与行人 ---------------- */
+  function buildTraffic(data) {
+    if (!data || !data.roads) return;
+    var rand = mulberry32(20261218);
+
+    function makePath(pts, reverse) {
+      if (!pts || pts.length < 2) return null;
+      var arr = pts.map(function (p) { return [p[0], p[1]]; });
+      if (reverse) arr.reverse();
+      var cum = [0];
+      var total = 0;
+      for (var i = 0; i < arr.length - 1; i++) {
+        total += Math.hypot(arr[i + 1][0] - arr[i][0], arr[i + 1][1] - arr[i][1]);
+        cum.push(total);
+      }
+      if (total < 3.5) return null;
+      return { pts: arr, cum: cum, total: total };
+    }
+
+    function samplePath(path, s) {
+      var total = path.total;
+      s = ((s % total) + total) % total;
+      var cum = path.cum;
+      var lo = 0, hi = cum.length - 1;
+      while (lo < hi - 1) {
+        var mid = (lo + hi) >> 1;
+        if (cum[mid] <= s) lo = mid; else hi = mid;
+      }
+      var segLen = cum[lo + 1] - cum[lo] || 1;
+      var t = (s - cum[lo]) / segLen;
+      var a = path.pts[lo], b = path.pts[lo + 1];
+      return {
+        x: a[0] + (b[0] - a[0]) * t,
+        z: a[1] + (b[1] - a[1]) * t,
+        tx: (b[0] - a[0]) / segLen,
+        tz: (b[1] - a[1]) / segLen
+      };
+    }
+
+    var carPaths = [], bikePaths = [], walkPaths = [];
+    (data.roads || []).forEach(function (r) {
+      if (!r.pts || r.pts.length < 2) return;
+      var w = r.w || 1.2;
+      var len = 0;
+      for (var i = 0; i < r.pts.length - 1; i++) {
+        len += Math.hypot(r.pts[i + 1][0] - r.pts[i][0], r.pts[i + 1][1] - r.pts[i][1]);
+      }
+      if (len < 4) return;
+      var p;
+      if (r.cls === "road" && w >= 1.4) {
+        p = makePath(offsetPolyline(r.pts, w * 0.23), false); if (p) carPaths.push(p);
+        p = makePath(offsetPolyline(r.pts, -w * 0.23), true); if (p) carPaths.push(p);
+        p = makePath(offsetPolyline(r.pts, w * 0.36), false); if (p) bikePaths.push(p);
+        p = makePath(offsetPolyline(r.pts, -w * 0.36), true); if (p) bikePaths.push(p);
+        p = makePath(offsetPolyline(r.pts, w / 2 + 0.35), false); if (p) walkPaths.push(p);
+        p = makePath(offsetPolyline(r.pts, -(w / 2 + 0.35)), true); if (p) walkPaths.push(p);
+      } else if (r.cls === "cycle") {
+        p = makePath(r.pts, false); if (p) bikePaths.push(p);
+        p = makePath(offsetPolyline(r.pts, 0.9), true); if (p) bikePaths.push(p);
+        p = makePath(offsetPolyline(r.pts, -0.9), false); if (p) walkPaths.push(p);
+      } else if (r.cls === "path" || r.cls === "service") {
+        p = makePath(r.pts, false); if (p) walkPaths.push(p);
+        p = makePath(r.pts, true); if (p) walkPaths.push(p);
+        if (r.cls === "service") {
+          p = makePath(r.pts, false); if (p) bikePaths.push(p);
+        }
+      }
+    });
+
+    // 静态摆放检查（建筑/水体/场地外）
+    var occRects = [];
+    (data.buildings || []).forEach(function (b) {
+      occRects.push([b.x - b.w / 2 - 0.35, b.x + b.w / 2 + 0.35, b.z - b.d / 2 - 0.35, b.z + b.d / 2 + 0.35]);
+    });
+    (window.FOOTPRINTS || []).forEach(function (g) {
+      if (!g.poly) return;
+      var bb = bboxOf(g.poly);
+      occRects.push([bb[0] - 0.3, bb[1] + 0.3, bb[2] - 0.3, bb[3] + 0.3]);
+    });
+    var lakePolys = (data.lakes || []).filter(function (l) { return l.poly && l.poly.length >= 3; }).map(function (l) {
+      return { poly: l.poly, bb: bboxOf(l.poly) };
+    });
+    function staticFree(x, z) {
+      if (x < GROUND_X0 + 8 || x > GROUND_X1 - 8 || z < GROUND_Z0 + 8 || z > GROUND_Z1 - 8) return false;
+      if (terrainHeightAt(x, z) > 0.15) return false;
+      for (var i = 0; i < occRects.length; i++) {
+        var rc = occRects[i];
+        if (x > rc[0] && x < rc[1] && z > rc[2] && z < rc[3]) return false;
+      }
+      for (var l = 0; l < lakePolys.length; l++) {
+        var lp = lakePolys[l];
+        if (x > lp.bb[0] && x < lp.bb[1] && z > lp.bb[2] && z < lp.bb[3] && pointInPoly(x, z, lp.poly)) return false;
+      }
+      return true;
+    }
+
+    var group = new THREE.Group();
+    group.name = "traffic";
+    var dummy = new THREE.Object3D();
+
+    // ---------------- 小汽车 ----------------
+    var CAR_COLORS = [0xf0f3f4, 0xb9c0c4, 0x2f353a, 0xb63b2f, 0x2f5f92];
+    var cars = [];
+    var carTarget = Math.min(24, Math.max(10, carPaths.length));
+    for (var ci = 0; ci < carTarget; ci++) {
+      if (!carPaths.length) break;
+      var cp = carPaths[Math.floor(rand() * carPaths.length)];
+      cars.push({
+        moving: true, path: cp, s: rand() * cp.total,
+        speed: 0.65 + rand() * 0.65,
+        color: Math.floor(rand() * CAR_COLORS.length),
+        scale: 0.9 + rand() * 0.18,
+        _x: 0, _z: 0, _yaw: 0
+      });
+    }
+    var lotCarCount = 0;
+    (state.parkingLots || []).forEach(function (lot) {
+      lot.spots.forEach(function (sp) {
+        if (rand() < 0.58) {
+          lotCarCount++;
+          cars.push({
+            moving: false, x: sp.x, z: sp.z, yaw: sp.yaw,
+            color: Math.floor(rand() * CAR_COLORS.length),
+            scale: 0.9 + rand() * 0.12,
+            _x: sp.x, _z: sp.z, _yaw: sp.yaw
+          });
+        }
+      });
+    });
+    // 路边停车
+    var parkedRoad = 0;
+    var roadForPark = (data.roads || []).filter(function (r) {
+      return r.cls === "road" && (r.w || 1.2) <= 2.4 && r.pts && r.pts.length >= 2;
+    });
+    for (var prt = 0; prt < 400 && parkedRoad < 14 && roadForPark.length; prt++) {
+      var rr = roadForPark[Math.floor(rand() * roadForPark.length)];
+      var segs = rr.pts.length - 1;
+      var si = Math.floor(rand() * segs);
+      var a = rr.pts[si], b2 = rr.pts[si + 1];
+      var dx = b2[0] - a[0], dz = b2[1] - a[1];
+      var segL = Math.hypot(dx, dz) || 1;
+      var t = 0.15 + rand() * 0.7;
+      var nx = -dz / segL, nz = dx / segL;
+      var side = rand() < 0.5 ? 1 : -1;
+      var off = (rr.w || 1.2) / 2 + 0.32;
+      var sx = a[0] + dx * t + nx * side * off;
+      var sz = a[1] + dz * t + nz * side * off;
+      if (!staticFree(sx, sz)) continue;
+      var yaw = Math.atan2(-dz, dx) + (side < 0 ? Math.PI : 0);
+      cars.push({
+        moving: false, x: sx, z: sz, yaw: yaw,
+        color: Math.floor(rand() * CAR_COLORS.length),
+        scale: 0.88 + rand() * 0.14,
+        _x: sx, _z: sz, _yaw: yaw
+      });
+      parkedRoad++;
+    }
+    var carBodyGeo = new THREE.BoxGeometry(0.62, 0.085, 0.26);
+    carBodyGeo.translate(0, 0.135, 0);
+    var carCabinGeo = new THREE.BoxGeometry(0.32, 0.07, 0.235);
+    carCabinGeo.translate(-0.04, 0.21, 0);
+    var cabinMat = new THREE.MeshStandardMaterial({ color: 0x18232b, roughness: 0.3, metalness: 0.4 });
+    var carPools = CAR_COLORS.map(function (c) {
+      return {
+        list: [],
+        mat: new THREE.MeshStandardMaterial({ color: c, roughness: 0.42, metalness: 0.28 }),
+        mesh: null
+      };
+    });
+    cars.forEach(function (car, idx) { carPools[car.color].list.push(car); car.cabinIdx = idx; });
+    var carBodyMeshes = [];
+    carPools.forEach(function (pool) {
+      if (!pool.list.length) return;
+      var mesh = new THREE.InstancedMesh(carBodyGeo, pool.mat, pool.list.length);
+      mesh.frustumCulled = false;
+      pool.mesh = mesh;
+      pool.list.forEach(function (car, i) { car.bodyMesh = mesh; car.bodyIdx = i; });
+      carBodyMeshes.push(pool);
+      group.add(mesh);
+    });
+    var carCabinMesh = new THREE.InstancedMesh(carCabinGeo, cabinMat, cars.length);
+    carCabinMesh.frustumCulled = false;
+    group.add(carCabinMesh);
+
+    function poseCar(car, dt) {
+      if (car.moving) {
+        car.s += car.speed * dt;
+        var sm = samplePath(car.path, car.s);
+        car._x = sm.x;
+        car._z = sm.z;
+        car._yaw = Math.atan2(-sm.tz, sm.tx);
+      }
+      dummy.position.set(car._x, 0.058 + terrainHeightAt(car._x, car._z), car._z);
+      dummy.rotation.set(0, car._yaw, 0);
+      dummy.scale.setScalar(car.scale);
+      dummy.updateMatrix();
+    }
+    cars.forEach(function (car) {
+      poseCar(car, 0);
+      car.bodyMesh.setMatrixAt(car.bodyIdx, dummy.matrix);
+      carCabinMesh.setMatrixAt(car.cabinIdx, dummy.matrix);
+    });
+    carPools.forEach(function (p) { if (p.mesh) p.mesh.instanceMatrix.needsUpdate = true; });
+    carCabinMesh.instanceMatrix.needsUpdate = true;
+
+    // ---------------- 电瓶车 ----------------
+    var BIKE_COLORS = [0xf2c15b, 0x4c8fd1, 0x3d8f68, 0xe8735a, 0x8a6fc4];
+    var bikes = [];
+    var bikeTarget = Math.min(22, Math.max(8, bikePaths.length));
+    for (var bi = 0; bi < bikeTarget; bi++) {
+      if (!bikePaths.length) break;
+      var bp = bikePaths[Math.floor(rand() * bikePaths.length)];
+      bikes.push({
+        moving: true, path: bp, s: rand() * bp.total,
+        speed: 0.26 + rand() * 0.2,
+        color: Math.floor(rand() * BIKE_COLORS.length),
+        scale: 0.9 + rand() * 0.18,
+        _x: 0, _z: 0, _yaw: 0
+      });
+    }
+    var parkedBike = 0;
+    for (var bt = 0; bt < 240 && parkedBike < 18 && bikePaths.length; bt++) {
+      var bpath = bikePaths[Math.floor(rand() * bikePaths.length)];
+      var bsm = samplePath(bpath, rand() * bpath.total);
+      var bside = rand() < 0.5 ? 1 : -1;
+      var bx = bsm.x - bsm.tz * 0.32 * bside;
+      var bz = bsm.z + bsm.tx * 0.32 * bside;
+      if (!staticFree(bx, bz)) continue;
+      var byaw = Math.atan2(-bsm.tz, bsm.tx) + (rand() < 0.3 ? Math.PI : 0);
+      bikes.push({
+        moving: false, x: bx, z: bz, yaw: byaw,
+        color: Math.floor(rand() * BIKE_COLORS.length),
+        scale: 0.86 + rand() * 0.16,
+        _x: bx, _z: bz, _yaw: byaw
+      });
+      parkedBike++;
+    }
+    var eBodyGeo = new THREE.BoxGeometry(0.22, 0.045, 0.06);
+    eBodyGeo.translate(0, 0.085, 0);
+    var eRiderGeo = new THREE.BoxGeometry(0.085, 0.14, 0.085);
+    eRiderGeo.translate(0, 0.175, 0);
+    var eHeadGeo = new THREE.SphereGeometry(0.032, 6, 5);
+    eHeadGeo.translate(0, 0.262, 0);
+    var eBodyMat = new THREE.MeshStandardMaterial({ color: 0x22282c, roughness: 0.6, metalness: 0.25 });
+    var eHeadMat = new THREE.MeshStandardMaterial({ color: 0x2c3338, roughness: 0.6, metalness: 0.15 });
+    var riderPools = BIKE_COLORS.map(function (c) {
+      return {
+        list: [],
+        mat: new THREE.MeshStandardMaterial({ color: c, roughness: 0.65, metalness: 0.05 }),
+        mesh: null
+      };
+    });
+    bikes.forEach(function (bk) { riderPools[bk.color].list.push(bk); });
+    var eBodyMesh = new THREE.InstancedMesh(eBodyGeo, eBodyMat, bikes.length);
+    var eHeadMesh = new THREE.InstancedMesh(eHeadGeo, eHeadMat, bikes.length);
+    eBodyMesh.frustumCulled = false;
+    eHeadMesh.frustumCulled = false;
+    group.add(eBodyMesh);
+    group.add(eHeadMesh);
+    riderPools.forEach(function (pool) {
+      if (!pool.list.length) return;
+      var mesh = new THREE.InstancedMesh(eRiderGeo, pool.mat, pool.list.length);
+      mesh.frustumCulled = false;
+      pool.mesh = mesh;
+      pool.list.forEach(function (bk, i) { bk.riderMesh = mesh; bk.riderIdx = i; });
+      group.add(mesh);
+    });
+    bikes.forEach(function (bk, i) { bk.bodyIdx = i; });
+
+    function poseBike(bk, dt) {
+      if (bk.moving) {
+        bk.s += bk.speed * dt;
+        var sm = samplePath(bk.path, bk.s);
+        bk._x = sm.x; bk._z = sm.z;
+        bk._yaw = Math.atan2(-sm.tz, sm.tx);
+      }
+      dummy.position.set(bk._x, 0.058 + terrainHeightAt(bk._x, bk._z), bk._z);
+      dummy.rotation.set(0, bk._yaw, 0);
+      dummy.scale.setScalar(bk.scale);
+      dummy.updateMatrix();
+    }
+    bikes.forEach(function (bk) {
+      poseBike(bk, 0);
+      eBodyMesh.setMatrixAt(bk.bodyIdx, dummy.matrix);
+      eHeadMesh.setMatrixAt(bk.bodyIdx, dummy.matrix);
+      bk.riderMesh.setMatrixAt(bk.riderIdx, dummy.matrix);
+    });
+    eBodyMesh.instanceMatrix.needsUpdate = true;
+    eHeadMesh.instanceMatrix.needsUpdate = true;
+    riderPools.forEach(function (p) { if (p.mesh) p.mesh.instanceMatrix.needsUpdate = true; });
+
+    // ---------------- 行人 ----------------
+    var PED_COLORS = [0xe05e4f, 0x4f7fc4, 0x4fa37a, 0xe6b85c, 0x9b6fc7, 0xe8edf0];
+    var peds = [];
+    var pedWalkTarget = Math.min(28, Math.max(8, walkPaths.length));
+    for (var pi2 = 0; pi2 < pedWalkTarget; pi2++) {
+      if (!walkPaths.length) break;
+      var wp = walkPaths[Math.floor(rand() * walkPaths.length)];
+      peds.push({
+        moving: true, path: wp, s: rand() * wp.total,
+        speed: 0.11 + rand() * 0.08,
+        color: Math.floor(rand() * PED_COLORS.length),
+        scale: 0.92 + rand() * 0.14,
+        phase: rand() * Math.PI * 2,
+        _x: 0, _z: 0, _yaw: 0
+      });
+    }
+    var blds = (data.buildings || []).filter(function (b) { return !b.parcel; });
+    var staticPed = 0;
+    for (var pt = 0; pt < 600 && staticPed < 26 && blds.length; pt++) {
+      var bld = blds[Math.floor(rand() * blds.length)];
+      var ang = rand() * Math.PI * 2;
+      var rad = Math.max(bld.w, bld.d) / 2 + 0.45 + rand() * 1.4;
+      var sx2 = bld.x + Math.cos(ang) * rad;
+      var sz2 = bld.z + Math.sin(ang) * rad;
+      if (!staticFree(sx2, sz2)) continue;
+      peds.push({
+        moving: false, x: sx2, z: sz2, yaw: rand() * Math.PI * 2,
+        color: Math.floor(rand() * PED_COLORS.length),
+        scale: 0.92 + rand() * 0.14,
+        phase: rand() * Math.PI * 2,
+        _x: sx2, _z: sz2, _yaw: rand() * Math.PI * 2
+      });
+      staticPed++;
+    }
+    var pedBodyGeo = new THREE.CylinderGeometry(0.036, 0.05, 0.17, 5);
+    pedBodyGeo.translate(0, 0.115, 0);
+    var pedHeadGeo = new THREE.SphereGeometry(0.034, 6, 5);
+    pedHeadGeo.translate(0, 0.228, 0);
+    var pedHeadMat = new THREE.MeshStandardMaterial({ color: 0xd9b79c, roughness: 0.8 });
+    var pedHeadMesh = new THREE.InstancedMesh(pedHeadGeo, pedHeadMat, peds.length);
+    pedHeadMesh.frustumCulled = false;
+    group.add(pedHeadMesh);
+    var pedPools = PED_COLORS.map(function (c) {
+      return {
+        list: [],
+        mat: new THREE.MeshStandardMaterial({ color: c, roughness: 0.8 }),
+        mesh: null
+      };
+    });
+    peds.forEach(function (pd, idx) { pedPools[pd.color].list.push(pd); pd.headIdx = idx; });
+    pedPools.forEach(function (pool) {
+      if (!pool.list.length) return;
+      var mesh = new THREE.InstancedMesh(pedBodyGeo, pool.mat, pool.list.length);
+      mesh.frustumCulled = false;
+      pool.mesh = mesh;
+      pool.list.forEach(function (pd, i) { pd.bodyMesh = mesh; pd.bodyIdx = i; });
+      group.add(mesh);
+    });
+
+    function posePed(pd, dt, elapsed) {
+      var bob = 0;
+      if (pd.moving) {
+        pd.s += pd.speed * dt;
+        var sm = samplePath(pd.path, pd.s);
+        pd._x = sm.x; pd._z = sm.z;
+        pd._yaw = Math.atan2(-sm.tz, sm.tx);
+        bob = Math.abs(Math.sin(elapsed * 7.2 + pd.phase)) * 0.012;
+      } else {
+        bob = Math.sin(elapsed * 1.1 + pd.phase) * 0.004;
+      }
+      dummy.position.set(pd._x, 0.058 + terrainHeightAt(pd._x, pd._z) + bob, pd._z);
+      dummy.rotation.set(0, pd._yaw, 0);
+      dummy.scale.setScalar(pd.scale);
+      dummy.updateMatrix();
+    }
+    peds.forEach(function (pd) {
+      posePed(pd, 0, 0);
+      pd.bodyMesh.setMatrixAt(pd.bodyIdx, dummy.matrix);
+      pedHeadMesh.setMatrixAt(pd.headIdx, dummy.matrix);
+    });
+    pedPools.forEach(function (p) { if (p.mesh) p.mesh.instanceMatrix.needsUpdate = true; });
+    pedHeadMesh.instanceMatrix.needsUpdate = true;
+
+    state.scene.add(group);
+    state.traffic = {
+      update: function (dt, elapsed) {
+        var dirtyCarPools = false;
+        for (var i = 0; i < cars.length; i++) {
+          var car = cars[i];
+          if (!car.moving) continue;
+          poseCar(car, dt);
+          car.bodyMesh.setMatrixAt(car.bodyIdx, dummy.matrix);
+          carCabinMesh.setMatrixAt(car.cabinIdx, dummy.matrix);
+          dirtyCarPools = true;
+        }
+        if (dirtyCarPools) {
+          carPools.forEach(function (p) { if (p.mesh) p.mesh.instanceMatrix.needsUpdate = true; });
+          carCabinMesh.instanceMatrix.needsUpdate = true;
+        }
+        var dirtyBike = false;
+        for (var j = 0; j < bikes.length; j++) {
+          var bk = bikes[j];
+          if (!bk.moving) continue;
+          poseBike(bk, dt);
+          eBodyMesh.setMatrixAt(bk.bodyIdx, dummy.matrix);
+          eHeadMesh.setMatrixAt(bk.bodyIdx, dummy.matrix);
+          bk.riderMesh.setMatrixAt(bk.riderIdx, dummy.matrix);
+          dirtyBike = true;
+        }
+        if (dirtyBike) {
+          eBodyMesh.instanceMatrix.needsUpdate = true;
+          eHeadMesh.instanceMatrix.needsUpdate = true;
+          riderPools.forEach(function (p) { if (p.mesh) p.mesh.instanceMatrix.needsUpdate = true; });
+        }
+        var dirtyPed = false;
+        for (var k = 0; k < peds.length; k++) {
+          var pd = peds[k];
+          posePed(pd, dt, elapsed);
+          pd.bodyMesh.setMatrixAt(pd.bodyIdx, dummy.matrix);
+          pedHeadMesh.setMatrixAt(pd.headIdx, dummy.matrix);
+          dirtyPed = true;
+        }
+        if (dirtyPed) {
+          pedPools.forEach(function (p) { if (p.mesh) p.mesh.instanceMatrix.needsUpdate = true; });
+          pedHeadMesh.instanceMatrix.needsUpdate = true;
+        }
+      }
+    };
+  }
+
   /* ---------------- 建模 ---------------- */
   function build(data) {
-    // 地面按湖面挖孔，并重建网格线
+    // 地面按湖面挖孔
     cutGroundForLakes(data.lakes);
-    buildGrid(data.lakes);
 
     // 道路
     buildRoads(data.roads);
 
     // 下沉湖底：起伏地形网格（水面以下可透见，浅滩露出水面）
     buildLakeBeds(data.lakes);
+
+    // 补充空地：停车场与口袋绿地
+    buildCampusFill(data);
 
     // 植被底色与真实 DEM 地貌（低多边形沙盘地形）
     buildGreenPatches(data.greens);
@@ -2027,7 +2658,9 @@
       var waterMat = new THREE.ShaderMaterial({
         uniforms: {
           uTime: { value: 0 },
-          uColor: { value: new THREE.Color(0x1f7fa8) }
+          uColor: { value: new THREE.Color(0x1f7fa8) },
+          uRain: { value: 0 },
+          uSnow: { value: 0 }
         },
         vertexShader: [
           "varying vec3 vWorld;",
@@ -2040,6 +2673,8 @@
         ].join("\n"),
         fragmentShader: [
           "uniform float uTime;",
+          "uniform float uRain;",
+          "uniform float uSnow;",
           "uniform vec3 uColor;",
           "varying vec3 vWorld;",
           "varying vec3 vViewDir;",
@@ -2066,11 +2701,12 @@
           "}",
           "void main() {",
           "  vec2 p = vWorld.xz;",
-          "  float h0 = waves(p, uTime);",
+          "  float tSpeed = uTime * (1.0 - uSnow * 0.42);",
+          "  float h0 = waves(p, tSpeed);",
           "  float eps = 0.12;",
-          "  float hx = waves(p + vec2(eps, 0.0), uTime);",
-          "  float hz = waves(p + vec2(0.0, eps), uTime);",
-          "  float strength = 1.8;",
+          "  float hx = waves(p + vec2(eps, 0.0), tSpeed);",
+          "  float hz = waves(p + vec2(0.0, eps), tSpeed);",
+          "  float strength = 1.8 + uRain * 1.2;",
           "  vec3 n = normalize(vec3((h0 - hx) / eps * strength, 1.0, (h0 - hz) / eps * strength));",
           "  vec3 viewDir = normalize(vViewDir);",
           "  vec3 L = normalize(vec3(0.35, 0.80, -0.45));",
@@ -2079,12 +2715,16 @@
           "  float spec = pow(ndh, 110.0) * 0.7 + pow(ndh, 22.0) * 0.14;",
           "  float fres = pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 3.0);",
           "  float ripples = smoothstep(0.55, 0.9, h0);",
+          "  float rainNoise = vnoise(p * 5.0 + vec2(uTime * 1.8, -uTime * 1.3)) * vnoise(p * 3.6 - vec2(uTime * 1.4, uTime * 1.6));",
+          "  float drops = smoothstep(0.58, 0.86, rainNoise) * uRain;",
           "  vec3 deep = vec3(0.012, 0.055, 0.085);",
           "  vec3 col = mix(deep, uColor, 0.32 + h0 * 0.68);",
           "  col += vec3(0.08, 0.17, 0.20) * ripples;",
           "  col = mix(col, vec3(0.34, 0.58, 0.70), clamp(fres * 0.62, 0.0, 0.62));",
           "  col += vec3(0.92, 0.97, 1.0) * spec;",
-          "  float alpha = 0.40 + fres * 0.28 + spec * 0.22 + (h0 - 0.5) * 0.10;",
+          "  col += vec3(0.32, 0.45, 0.52) * drops * 0.5;",
+          "  col = mix(col, vec3(0.54, 0.65, 0.72), uSnow * 0.2);",
+          "  float alpha = 0.40 + fres * 0.28 + spec * 0.22 + (h0 - 0.5) * 0.10 + drops * 0.12;",
           "  alpha = clamp(alpha, 0.30, 0.92);",
           "  gl_FragColor = vec4(col, alpha);",
           "}"
@@ -2139,6 +2779,9 @@
 
     // 运动场（跑道分道线 + 足球场标线 + 球门）与球场（地面 + 场地线 + 篮架/球网）
     buildSports(data);
+
+    // 车辆、电动车与行人（动态 + 静态）
+    buildTraffic(data);
 
     // 建筑
     data.buildings.forEach(function (b) {
@@ -2233,6 +2876,8 @@
         emissiveIntensity: 0.2,
         side: THREE.DoubleSide
       });
+      if (!state.roofMats) state.roofMats = [];
+      state.roofMats.push({ mat: roofMat, base: roofMat.color.clone() });
 
       var roof = null;
       if (hasPoly) {
@@ -2629,6 +3274,11 @@
     });
 
     function isBlocked(x, z) {
+      var fbl = state.fillBlockers || [];
+      for (var fbi = 0; fbi < fbl.length; fbi++) {
+        var fr = fbl[fbi];
+        if (x > fr[0] && x < fr[1] && z > fr[2] && z < fr[3]) return true;
+      }
       for (var i = 0; i < buildingBoxes.length; i++) {
         var bb = buildingBoxes[i];
         if (x > bb.minx && x < bb.maxx && z > bb.minz && z < bb.maxz) return true;
@@ -2917,6 +3567,8 @@
         flatShading: true
       });
     });
+    if (!state.leafMats) state.leafMats = [];
+    leafMats.forEach(function (m) { state.leafMats.push({ mat: m, base: m.color.clone() }); });
 
     var groups = {};
     var trunkMatrices = [];
@@ -2960,6 +3612,7 @@
           emissive: new THREE.Color(0x082418), emissiveIntensity: 0.35
         });
       });
+      bushMats.forEach(function (m) { state.leafMats.push({ mat: m, base: m.color.clone() }); });
       var bushGroups = {};
       bushes.forEach(function (b) {
         var dummy = new THREE.Object3D();
@@ -3059,6 +3712,64 @@
 
     state.waterMats.forEach(function (mat) {
       if (theme.water !== undefined) mat.uniforms.uColor.value.set(theme.water);
+    });
+  }
+
+  /* ---------------- 天气与场景交互（雪/雨/湿润） ---------------- */
+  function clamp01(v) {
+    return v < 0 ? 0 : (v > 1 ? 1 : v);
+  }
+
+  function setWeatherFX(fx) {
+    if (!fx) return;
+    var rain = clamp01(fx.rain || 0);
+    var snow = clamp01(fx.snow || 0);
+    var wet = clamp01(fx.wet || 0);
+    var af = state.appliedFX;
+    if (Math.abs(rain - af.rain) < 0.004 && Math.abs(snow - af.snow) < 0.003 &&
+        Math.abs(wet - af.wet) < 0.004) return;
+    af.rain = rain;
+    af.snow = snow;
+    af.wet = wet;
+
+    // 湖面：雨滴涟漪增强波纹、雪天变缓变浅
+    state.waterMats.forEach(function (mat) {
+      if (mat.uniforms.uRain) mat.uniforms.uRain.value = rain;
+      if (mat.uniforms.uSnow) mat.uniforms.uSnow.value = snow;
+    });
+
+    // 建筑屋顶积雪
+    (state.roofMats || []).forEach(function (r) {
+      r.mat.color.copy(r.base).lerp(FX_SNOW_ROOF, snow * 0.88);
+      r.mat.roughness = 0.9 - snow * 0.15;
+    });
+
+    // 草地 / 树冠挂雪
+    (state.greenMats || []).forEach(function (g) {
+      g.mat.color.copy(g.base).lerp(FX_SNOW_GREEN, snow * 0.55);
+    });
+    (state.leafMats || []).forEach(function (l) {
+      l.mat.color.copy(l.base).lerp(FX_SNOW_LEAF, snow * 0.52);
+    });
+
+    // 地形覆雪
+    if (state.terrainMesh) {
+      var tm = state.terrainMesh.material;
+      tm.emissive.copy(FX_TERRAIN_EM).lerp(FX_SNOW_TERRAIN_EM, snow * 0.8);
+      tm.emissiveIntensity = 0.25 + snow * 0.3;
+    }
+
+    // 道路：雨天变深变光滑反光，雪天泛白
+    (state.roadBase || []).forEach(function (rb) {
+      rb.mat.color.copy(rb.color);
+      if (wet > 0.01) rb.mat.color.multiplyScalar(1 - 0.22 * wet);
+      rb.mat.roughness = rb.roughness * (1 - wet * 0.62);
+      rb.mat.metalness = rb.metalness + wet * 0.35;
+      rb.mat.emissiveIntensity = rb.emissiveIntensity + wet * 0.25;
+      if (snow > 0.01) {
+        rb.mat.color.lerp(FX_SNOW_ROAD, snow * 0.5);
+        rb.mat.roughness = Math.max(rb.mat.roughness, 0.55);
+      }
     });
   }
 
@@ -3187,6 +3898,7 @@
     });
     updateFish(state.elapsed);
     updateSwans(state.elapsed);
+    if (state.traffic) state.traffic.update(dt, state.elapsed);
 
     if (window.Weather && Weather.update) Weather.update(dt);
 
@@ -3216,6 +3928,7 @@
     filter: filter,
     setXray: setXray,
     applyTheme: applyTheme,
+    setWeatherFX: setWeatherFX,
     getScene: function () { return state.scene; },
     getCamera: function () { return state.camera; },
     getRenderer: function () { return state.renderer; },
