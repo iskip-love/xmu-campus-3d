@@ -42,32 +42,32 @@
     day: {
       top: 0x1a6fc4, bottom: 0x9ed8ee,
       fog: 0xa9d9e9, fogNear: 340, fogFar: 780,
-      sun: 0xfff6dd, sunIntensity: 1.25,
-      hemiSky: 0xa9dcec, hemiGround: 0x10242e, hemiIntensity: 0.9,
+      sun: 0xfff6dd, sunIntensity: 1.5,
+      hemiSky: 0xa9dcec, hemiGround: 0x10242e, hemiIntensity: 0.62,
       star: 0, cloud: 0.28, cloudTint: 0xffffff,
       sunDir: [0.45, 0.62, -0.62]
     },
     dusk: {
       top: 0x2b2350, bottom: 0xf59a5c,
       fog: 0xd08d6e, fogNear: 300, fogFar: 720,
-      sun: 0xffb46e, sunIntensity: 0.9,
-      hemiSky: 0xcb9a86, hemiGround: 0x140f1c, hemiIntensity: 0.62,
+      sun: 0xffb46e, sunIntensity: 1.12,
+      hemiSky: 0xcb9a86, hemiGround: 0x140f1c, hemiIntensity: 0.48,
       star: 0.24, cloud: 0.42, cloudTint: 0xffd9c0,
       sunDir: [0.72, 0.14, -0.68]
     },
     night: {
       top: 0x04070f, bottom: 0x0d2b40,
       fog: 0x081a29, fogNear: 260, fogFar: 700,
-      sun: 0xbfd8ff, sunIntensity: 0.4,
-      hemiSky: 0x2a5a78, hemiGround: 0x02060a, hemiIntensity: 0.45,
+      sun: 0xbfd8ff, sunIntensity: 0.5,
+      hemiSky: 0x2a5a78, hemiGround: 0x02060a, hemiIntensity: 0.36,
       star: 1, cloud: 0.35, cloudTint: 0x9fc6e8,
       sunDir: [-0.55, 0.42, -0.72]
     },
     dawn: {
       top: 0x2f4a7a, bottom: 0xf4b58a,
       fog: 0xd6a98f, fogNear: 310, fogFar: 730,
-      sun: 0xffd7a8, sunIntensity: 0.9,
-      hemiSky: 0xc9b09f, hemiGround: 0x1a1420, hemiIntensity: 0.66,
+      sun: 0xffd7a8, sunIntensity: 1.08,
+      hemiSky: 0xc9b09f, hemiGround: 0x1a1420, hemiIntensity: 0.5,
       star: 0.18, cloud: 0.34, cloudTint: 0xffe4d2,
       sunDir: [0.62, 0.20, -0.74]
     }

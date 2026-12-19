@@ -14,6 +14,7 @@
       <h1>翔安校园 3D 导览</h1>
       <p class="subtitle">点击建筑查看信息 · WASD 移动 · Q/E 升降 · Shift 加速</p>
       <button id="xray-toggle" class="mode-toggle" aria-pressed="false">透视：关</button>
+      <button id="fp-toggle" class="mode-toggle" aria-pressed="false">第一人称：关</button>
     </header>
 
     <div class="search-box">
@@ -45,6 +46,48 @@
     <footer>厦门大学 · 翔安校区（示意布局）</footer>
   </aside>
 
+  <!-- 悬浮导览窗：路线导览 / 特色景点 -->
+  <section id="guide-float" class="guide-float">
+    <header class="guide-head">
+      <div class="guide-tabs" role="tablist">
+        <button class="guide-tab active" data-guide-tab="route" type="button" role="tab">路线导览</button>
+        <button class="guide-tab" data-guide-tab="scenic" type="button" role="tab">特色景点</button>
+      </div>
+      <button id="guide-toggle" class="guide-toggle" type="button" title="收起 / 展开导览窗" aria-label="收起或展开导览窗">▾</button>
+    </header>
+    <div class="guide-body">
+      <div id="guide-tab-route" class="guide-tab-panel active">
+        <div class="guide-headline">
+          <span class="guide-kicker">CAMPUS ROUTE</span>
+          <span id="route-status">选择起点和终点</span>
+        </div>
+        <div class="route-row">
+          <label for="route-start">起点</label>
+          <select id="route-start" aria-label="路线起点"></select>
+          <button id="route-pick-start" class="mini-btn" type="button">地图选</button>
+        </div>
+        <div class="route-row">
+          <label for="route-end">终点</label>
+          <select id="route-end" aria-label="路线终点"></select>
+          <button id="route-pick-end" class="mini-btn" type="button">地图选</button>
+        </div>
+        <div class="route-actions">
+          <button id="route-go" class="route-btn primary" type="button">规划路线</button>
+          <button id="route-swap" class="route-btn icon" type="button" title="交换起点和终点" aria-label="交换起点和终点">⇄</button>
+          <button id="route-clear" class="route-btn" type="button">清除</button>
+        </div>
+        <div id="route-info" class="route-info hidden"></div>
+      </div>
+      <div id="guide-tab-scenic" class="guide-tab-panel">
+        <div class="guide-headline">
+          <span class="guide-kicker">SCENIC SPOTS</span>
+          <button id="scenic-tour" class="mini-btn" type="button">自动巡游</button>
+        </div>
+        <div id="scenic-list" class="scenic-list"></div>
+      </div>
+    </div>
+  </section>
+
   <section id="info-card" class="hidden">
     <button id="info-close" aria-label="关闭">×</button>
     <span id="info-category" class="tag"></span>
@@ -53,7 +96,40 @@
     <button id="info-focus">视角定位</button>
   </section>
 
+  <section id="scenic-card" class="hidden">
+    <button id="scenic-close" aria-label="关闭景点介绍">×</button>
+    <div class="scenic-card-top">
+      <span id="scenic-index" class="tag"></span>
+      <span id="scenic-en" class="scenic-en"></span>
+    </div>
+    <h2 id="scenic-title"></h2>
+    <p id="scenic-tagline" class="scenic-tagline"></p>
+    <p id="scenic-desc"></p>
+    <div id="scenic-tags" class="scenic-tags"></div>
+    <div class="scenic-actions">
+      <button id="scenic-prev" type="button">← 上一站</button>
+      <button id="scenic-next" type="button">下一站 →</button>
+    </div>
+  </section>
+
   <div id="hint">左键拖拽旋转（可转到地下） · 右键拖拽平移 · 滚轮缩放 · WASD/方向键移动 · Q/E 升降 · Shift 加速</div>
+
+  <div id="fp-hud" aria-hidden="true">
+    <div id="fp-crosshair"></div>
+    <div class="fp-topbar">
+      <span class="fp-badge">第一人称漫游</span>
+      <span id="fp-tip">点击画面锁定鼠标 · 鼠标转头 · WASD/方向键行走 · Shift 加速</span>
+      <button id="fp-exit" type="button">退出 (Esc)</button>
+    </div>
+    <div id="fp-guide" class="fp-guide hidden" data-type="straight">
+      <span id="fp-guide-icon" class="fp-guide-icon">↑</span>
+      <div class="fp-guide-copy">
+        <span class="fp-guide-kicker">路线带路</span>
+        <strong id="fp-guide-text">沿路线前进</strong>
+      </div>
+      <span id="fp-guide-dist" class="fp-guide-dist">前方 -- 米</span>
+    </div>
+  </div>
 
   <script src="vendor/three.min.js"></script>
   <script src="vendor/OrbitControls.js"></script>
@@ -63,6 +139,8 @@
   <script src="js/named_footprints.js"></script>
   <script src="js/terrain.js"></script>
   <script src="js/scene.js"></script>
+  <script src="js/route.js"></script>
+  <script src="js/scenic.js"></script>
   <script src="js/theme.js"></script>
   <script src="js/weather.js"></script>
   <script src="js/mood.js"></script>

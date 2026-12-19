@@ -21,6 +21,9 @@
   var infoClose = document.getElementById("info-close");
   var infoFocus = document.getElementById("info-focus");
   var xrayToggle = document.getElementById("xray-toggle");
+  var fpToggle = document.getElementById("fp-toggle");
+  var hintEl = document.getElementById("hint");
+  var baseHint = hintEl ? hintEl.textContent : "";
 
   var current = null;
   var activeCategory = null;
@@ -31,11 +34,86 @@
   Picker.init(Scene3D.getRenderer().domElement, handlePick);
   renderList(null);
 
+  /* ---------------- 悬浮导览窗：页签 / 收起 ---------------- */
+  var guideFloat = document.getElementById("guide-float");
+  var guideTabs = Array.prototype.slice.call(document.querySelectorAll(".guide-tab"));
+  var guideToggle = document.getElementById("guide-toggle");
+
+  function switchGuideTab(name, expand) {
+    if (!guideFloat) return;
+    guideTabs.forEach(function (btn) {
+      btn.classList.toggle("active", btn.dataset.guideTab === name);
+    });
+    var panels = guideFloat.querySelectorAll(".guide-tab-panel");
+    Array.prototype.forEach.call(panels, function (p) {
+      p.classList.toggle("active", p.id === "guide-tab-" + name);
+    });
+    if (expand) {
+      guideFloat.classList.remove("collapsed");
+      if (guideToggle) guideToggle.textContent = "▾";
+    }
+  }
+  window.GuideUI = { open: function (tab) { switchGuideTab(tab, true); }, switchTab: switchGuideTab };
+
+  guideTabs.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      switchGuideTab(btn.dataset.guideTab, true);
+    });
+  });
+  if (guideToggle) {
+    guideToggle.addEventListener("click", function () {
+      if (!guideFloat) return;
+      var collapsed = guideFloat.classList.toggle("collapsed");
+      guideToggle.textContent = collapsed ? "▸" : "▾";
+    });
+  }
+
+  try {
+    if (window.RouteGuide && RouteGuide.init) RouteGuide.init();
+  } catch (err) {
+    console.warn("RouteGuide init failed:", err);
+  }
+
   xrayToggle.addEventListener("click", function () {
     var on = xrayToggle.getAttribute("aria-pressed") !== "true";
     xrayToggle.setAttribute("aria-pressed", String(on));
     xrayToggle.textContent = on ? "透视：开" : "透视：关";
     Scene3D.setXray(on);
+  });
+
+  function updateFirstPersonUI(on) {
+    if (!fpToggle) return;
+    fpToggle.setAttribute("aria-pressed", String(on));
+    fpToggle.textContent = on ? "第一人称：开" : "第一人称：关";
+    if (hintEl) {
+      hintEl.textContent = on
+        ? "第一人称漫游：点击画面锁定鼠标 · 鼠标转头 · WASD/方向键行走 · Shift 加速 · Esc 退出"
+        : baseHint;
+    }
+  }
+
+  if (fpToggle) {
+    fpToggle.addEventListener("click", function () {
+      if (window.Scene3D && Scene3D.setFirstPerson) {
+        Scene3D.setFirstPerson(!Scene3D.isFirstPerson());
+      }
+    });
+  }
+  window.addEventListener("firstpersonchange", function (event) {
+    updateFirstPersonUI(!!(event.detail && event.detail.on));
+  });
+  var fpExit = document.getElementById("fp-exit");
+  if (fpExit) {
+    fpExit.addEventListener("click", function () {
+      if (window.Scene3D && Scene3D.setFirstPerson) Scene3D.setFirstPerson(false);
+    });
+  }
+  window.addEventListener("keydown", function (event) {
+    if (event.code !== "KeyF") return;
+    var t = event.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+    if (window.Mood && document.querySelector(".mood-root.is-open")) return;
+    if (fpToggle) fpToggle.click();
   });
 
   // 天气/心情模块由队友实现；任一出错都不能影响地图本身
@@ -49,12 +127,21 @@
         if (window.Theme && Theme.apply) Theme.apply(mood);
       });
     }
+
+    if (window.ScenicGuide && ScenicGuide.init) {
+      ScenicGuide.init();
+    }
   } catch (err) {
-    console.warn("Weather/Mood init failed:", err);
+    console.warn("Weather/Mood/Scenic init failed:", err);
   }
 
   /* ---------------- 点击建筑 ---------------- */
   function handlePick(building) {
+    if (window.Scene3D && Scene3D.isFirstPerson && Scene3D.isFirstPerson()) return;
+    if (window.RouteGuide && RouteGuide.isPicking && RouteGuide.isPicking()) {
+      RouteGuide.handlePick(building);
+      return;
+    }
     if (building) {
       fillInfo(building);
       Scene3D.select(building.id);
@@ -66,6 +153,10 @@
 
   /* ---------------- 信息卡 ---------------- */
   function fillInfo(building) {
+    if (window.ScenicGuide && ScenicGuide.closeCard) {
+      ScenicGuide.stopTour();
+      ScenicGuide.closeCard();
+    }
     current = building;
     infoName.textContent = building.name;
     infoCategory.textContent = building.category;

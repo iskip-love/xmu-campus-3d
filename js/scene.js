@@ -26,6 +26,7 @@
     waterMats: [],
     roadMeshes: [],
     lakeLabelAdded: false,
+    fpBridges: null,
     fish: null,
     swans: null,
     parkingLots: null,
@@ -39,6 +40,12 @@
     appliedFX: { rain: -1, snow: -1, wet: -1 },
     moveKeys: {},
     moveVel: null,
+    routeGroup: null,
+    routeMat: null,
+    firstPerson: { enabled: false, yaw: 0, pitch: 0, vx: 0, vz: 0, bob: 0, locked: false, dragging: false },
+    fpColliders: null,
+    fpLakes: null,
+    walk: null,
     elapsed: 0,
     sun: null,
     hemi: null
@@ -87,7 +94,8 @@
     var renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(container.clientWidth, container.clientHeight);
-    renderer.shadowMap.enabled = false;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.outputEncoding = THREE.sRGBEncoding;
     container.appendChild(renderer.domElement);
 
@@ -107,6 +115,16 @@
 
     var sun = new THREE.DirectionalLight(0xbfefff, 0.9);
     sun.position.set(120, 220, 100);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -310;
+    sun.shadow.camera.right = 310;
+    sun.shadow.camera.top = 310;
+    sun.shadow.camera.bottom = -310;
+    sun.shadow.camera.near = 1;
+    sun.shadow.camera.far = 900;
+    sun.shadow.bias = -0.0005;
+    sun.shadow.normalBias = 0.03;
     scene.add(sun);
     state.sun = sun;
 
@@ -126,6 +144,7 @@
     );
     ground.rotation.x = -Math.PI / 2;
     ground.position.set(GROUND_CX, 0, GROUND_CZ);
+    ground.receiveShadow = true;
     ground.renderOrder = -4;
     state.scene = scene;
     state.ground = ground;
@@ -151,6 +170,11 @@
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", onMoveKeyDown);
     window.addEventListener("keyup", onMoveKeyUp);
+    document.addEventListener("mousemove", onFPMouseMove);
+    document.addEventListener("mouseup", onFPMouseUp);
+    document.addEventListener("pointerlockchange", onFPLockChange);
+    renderer.domElement.addEventListener("mousedown", onFPMouseDown);
+    renderer.domElement.addEventListener("click", onFPCanvasClick);
     animate();
   }
 
@@ -225,6 +249,393 @@
     moveDelta.set(nx - cam.position.x, ny - cam.position.y, nz - cam.position.z);
     cam.position.add(moveDelta);
     state.controls.target.add(moveDelta);
+  }
+
+  /* ---------------- 第一人称漫游 ---------------- */
+  var FP_EYE = 0.3; // 约 2.0m 视高
+
+  function buildFPColliders() {
+    var rects = [];
+    state.entries.forEach(function (entry) {
+      var b = entry.building;
+      if (!b) return;
+      var m = 0.12;
+      rects.push([b.x - b.w / 2 - m, b.x + b.w / 2 + m, b.z - b.d / 2 - m, b.z + b.d / 2 + m]);
+    });
+    (window.FOOTPRINTS || []).forEach(function (g) {
+      if (g.ground || !g.poly) return;
+      var bb = bboxOf(g.poly);
+      rects.push([bb[0] - 0.12, bb[1] + 0.12, bb[2] - 0.12, bb[3] + 0.12]);
+    });
+    state.fpColliders = rects;
+    state.fpLakes = ((window.CAMPUS && window.CAMPUS.lakes) || []).filter(function (l) {
+      return l.poly && l.poly.length >= 3;
+    }).map(function (l) {
+      return { poly: l.poly, bb: bboxOf(l.poly) };
+    });
+  }
+
+  function fpBlocked(x, z) {
+    if (x < GROUND_X0 + 2 || x > GROUND_X1 - 2 || z < GROUND_Z0 + 2 || z > GROUND_Z1 - 2) return true;
+    var rects = state.fpColliders || [];
+    for (var i = 0; i < rects.length; i++) {
+      var r = rects[i];
+      if (x > r[0] && x < r[1] && z > r[2] && z < r[3]) return true;
+    }
+    var bridges = state.fpBridges || [];
+    for (var b = 0; b < bridges.length; b++) {
+      var br = bridges[b];
+      if (distanceToSegment(x, z, br.x1, br.z1, br.x2, br.z2) < br.half) return false;
+    }
+    var lakes = state.fpLakes || [];
+    for (var j = 0; j < lakes.length; j++) {
+      var lk = lakes[j];
+      if (x > lk.bb[0] && x < lk.bb[1] && z > lk.bb[2] && z < lk.bb[3] && pointInPoly(x, z, lk.poly)) return true;
+    }
+    return false;
+  }
+
+  function findFPSpawn(x, z) {
+    if (!fpBlocked(x, z)) return [x, z];
+    for (var radius = 1.5; radius <= 26; radius += 1.5) {
+      for (var k = 0; k < 20; k++) {
+        var a = k / 20 * Math.PI * 2;
+        var sx = x + Math.cos(a) * radius;
+        var sz = z + Math.sin(a) * radius;
+        if (!fpBlocked(sx, sz)) return [sx, sz];
+      }
+    }
+    return [GROUND_CX, GROUND_CZ];
+  }
+
+  function nearestRoadPoint(x, z) {
+    var roads = (window.CAMPUS && window.CAMPUS.roads) || [];
+    var best = null;
+    var bestD = Infinity;
+    for (var i = 0; i < roads.length; i++) {
+      var r = roads[i];
+      if (!r.pts || r.pts.length < 2) continue;
+      if (r.cls === "road" && (r.w || 1.2) >= 3.2) continue;
+      for (var j = 0; j < r.pts.length - 1; j++) {
+        var a = r.pts[j], b = r.pts[j + 1];
+        var dx = b[0] - a[0], dz = b[1] - a[1];
+        var len2 = dx * dx + dz * dz;
+        var t = len2 ? ((x - a[0]) * dx + (z - a[1]) * dz) / len2 : 0;
+        t = Math.max(0, Math.min(1, t));
+        var qx = a[0] + t * dx, qz = a[1] + t * dz;
+        var d = Math.hypot(x - qx, z - qz);
+        if (d < bestD) {
+          bestD = d;
+          best = [qx, qz];
+        }
+      }
+    }
+    return best || [x, z];
+  }
+
+  function setFirstPerson(on, options) {
+    var fp = state.firstPerson;
+    if (!fp) return;
+    on = !!on;
+    options = options || {};
+    if (on === fp.enabled) {
+      if (on && options.spawn) {
+        var sp0 = options.spawn;
+        var fa = options.face || sp0;
+        var fdx0 = fa[0] - sp0[0], fdz0 = fa[1] - sp0[1];
+        if (Math.hypot(fdx0, fdz0) < 0.01) { fdx0 = 0; fdz0 = -1; }
+        fp.yaw = Math.atan2(-fdx0, -fdz0);
+        fp.pitch = 0;
+        fp.vx = 0; fp.vz = 0;
+        var cam0 = state.camera;
+        cam0.position.set(sp0[0], terrainHeightAt(sp0[0], sp0[1]) + FP_EYE, sp0[1]);
+        cam0.rotation.order = "YXZ";
+        cam0.rotation.set(0, fp.yaw, 0);
+        cam0.updateMatrixWorld();
+      }
+      return;
+    }
+    var cam = state.camera;
+    if (on) {
+      fp.pitch = 0;
+      fp.vx = 0;
+      fp.vz = 0;
+      fp.bob = 0;
+      fp.locked = false;
+      fp.dragging = false;
+
+      // 起点：如果指定了 options.spawn（路线带路），直接使用；
+      // 否则如果当前选中了建筑，就站到它最近的道路上并面向它；
+      // 否则站到芙蓉湖北岸步道，面向湖面与主楼群。
+      var spawnX, spawnZ, faceX = null, faceZ = null;
+      var selected = null;
+      if (options.spawn) {
+        spawnX = options.spawn[0];
+        spawnZ = options.spawn[1];
+        faceX = options.face ? options.face[0] : spawnX;
+        faceZ = options.face ? options.face[1] : spawnZ - 1;
+      } else if (state.selectedId) {
+        for (var ei = 0; ei < state.entries.length; ei++) {
+          if (state.entries[ei].building.id === state.selectedId) {
+            selected = state.entries[ei].building;
+            break;
+          }
+        }
+      }
+      if (selected) {
+        var near = nearestRoadPoint(selected.x, selected.z);
+        spawnX = near[0];
+        spawnZ = near[1];
+        faceX = selected.x;
+        faceZ = selected.z;
+        // 离建筑太近时沿连线退开一点
+        var backDx = spawnX - selected.x, backDz = spawnZ - selected.z;
+        var backLen = Math.hypot(backDx, backDz) || 1;
+        if (backLen < 2.5) {
+          spawnX = selected.x + backDx / backLen * 3.0;
+          spawnZ = selected.z + backDz / backLen * 3.0;
+        }
+      } else {
+        spawnX = 15.1;
+        spawnZ = 34.1;
+        faceX = 18;
+        faceZ = 46;
+      }
+      if (!options.spawn) {
+        var spawn = findFPSpawn(spawnX, spawnZ);
+        spawnX = spawn[0];
+        spawnZ = spawn[1];
+      }
+      var fdx = faceX - spawnX, fdz = faceZ - spawnZ;
+      if (Math.hypot(fdx, fdz) < 0.01) { fdx = 0; fdz = 1; }
+      fp.yaw = Math.atan2(-fdx, -fdz);
+
+      fp.enabled = true;
+      state.flying = null;
+      state.controls.enabled = false;
+      cam.fov = 66;
+      cam.near = 0.03;
+      cam.updateProjectionMatrix();
+      cam.position.set(spawnX, terrainHeightAt(spawnX, spawnZ) + FP_EYE, spawnZ);
+      cam.rotation.order = "YXZ";
+      cam.rotation.set(fp.pitch, fp.yaw, 0);
+      cam.updateMatrixWorld();
+      if (document.body) document.body.classList.add("first-person");
+      window.dispatchEvent(new Event("resize"));
+      if (state.renderer.domElement.requestPointerLock) {
+        try {
+          var res = state.renderer.domElement.requestPointerLock();
+          if (res && res.catch) res.catch(function () {});
+        } catch (err) { /* 忽略：点击画面可再次锁定 */ }
+      }
+    } else {
+      stopGuidedWalk();
+      fp.enabled = false;
+      fp.locked = false;
+      fp.dragging = false;
+      if (document.pointerLockElement) {
+        try { document.exitPointerLock(); } catch (err) { /* ignore */ }
+      }
+      state.controls.enabled = true;
+      cam.fov = 45;
+      cam.near = 0.1;
+      cam.updateProjectionMatrix();
+      cam.rotation.order = "XYZ";
+      var fx = -Math.sin(fp.yaw), fz = -Math.cos(fp.yaw);
+      state.controls.target.set(
+        cam.position.x + fx * 12,
+        Math.max(0.2, cam.position.y * 0.4),
+        cam.position.z + fz * 12
+      );
+      state.controls.update();
+      if (document.body) document.body.classList.remove("first-person");
+      window.dispatchEvent(new Event("resize"));
+    }
+    try {
+      window.dispatchEvent(new CustomEvent("firstpersonchange", { detail: { on: on } }));
+    } catch (err) { /* ignore */ }
+  }
+
+  function startGuidedWalk(points, speed) {
+    var fp = state.firstPerson;
+    if (!fp || !fp.enabled || !points || !points.length) return;
+    var pts = points.map(function (p) { return [p[0], p[1]]; });
+    var total = 0;
+    for (var i = 0; i < pts.length - 1; i++) {
+      total += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+    }
+    state.walk = {
+      active: pts.length > 1,
+      arrived: pts.length <= 1,
+      points: pts,
+      idx: pts.length > 1 ? 1 : 0,
+      x: pts[0][0],
+      z: pts[0][1],
+      progress: 0,
+      total: total,
+      speed: speed || 0.85,
+      bob: 0
+    };
+    if (pts.length > 1) {
+      var dx = pts[1][0] - pts[0][0], dz = pts[1][1] - pts[0][1];
+      fp.yaw = Math.atan2(-dx, -dz);
+      fp.pitch = 0;
+    }
+    var cam = state.camera;
+    cam.position.set(pts[0][0], terrainHeightAt(pts[0][0], pts[0][1]) + FP_EYE, pts[0][1]);
+    cam.rotation.order = "YXZ";
+    cam.rotation.set(fp.pitch, fp.yaw, 0);
+  }
+
+  function stopGuidedWalk() {
+    if (state.walk) {
+      state.walk.active = false;
+      state.walk = null;
+    }
+  }
+
+  function getGuidedProgress() {
+    var w = state.walk;
+    if (!w) return { active: false, arrived: false, progress: 0, total: 0, idx: 0 };
+    return {
+      active: !!w.active,
+      arrived: !!w.arrived,
+      progress: w.progress,
+      total: w.total,
+      idx: w.idx
+    };
+  }
+
+  function updateGuidedWalk(dt) {
+    var w = state.walk;
+    var fp = state.firstPerson;
+    if (!w || !w.active || !fp.enabled) return;
+    var boost = state.moveKeys.boost ? 2.0 : 1;
+    var remaining = w.speed * boost * dt;
+    while (remaining > 0 && w.idx < w.points.length) {
+      var target = w.points[w.idx];
+      var dx = target[0] - w.x, dz = target[1] - w.z;
+      var d = Math.hypot(dx, dz);
+      if (d <= remaining || d < 1e-4) {
+        w.x = target[0];
+        w.z = target[1];
+        w.progress += d;
+        remaining -= d;
+        w.idx++;
+      } else {
+        w.x += dx / d * remaining;
+        w.z += dz / d * remaining;
+        w.progress += remaining;
+        remaining = 0;
+      }
+    }
+    if (w.idx >= w.points.length) {
+      w.active = false;
+      w.arrived = true;
+    }
+    if (w.idx < w.points.length) {
+      var tx = w.points[w.idx][0] - w.x;
+      var tz = w.points[w.idx][1] - w.z;
+      var tl = Math.hypot(tx, tz);
+      if (tl > 1e-4) {
+        var desired = Math.atan2(-tx / tl, -tz / tl);
+        var diff = desired - fp.yaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        fp.yaw += diff * (1 - Math.exp(-dt * 4.2));
+        fp.pitch += (0 - fp.pitch) * (1 - Math.exp(-dt * 1.8));
+      }
+    }
+    w.bob += dt * (w.active ? 9.2 * boost : 2);
+    var bob = w.active ? Math.sin(w.bob) * 0.008 : 0;
+    var cam = state.camera;
+    cam.position.x = w.x;
+    cam.position.z = w.z;
+    var targetY = terrainHeightAt(w.x, w.z) + FP_EYE + bob;
+    cam.position.y += (targetY - cam.position.y) * Math.min(1, dt * 10);
+    cam.rotation.order = "YXZ";
+    cam.rotation.set(fp.pitch, fp.yaw, 0);
+  }
+
+  function onFPMouseMove(event) {
+    var fp = state.firstPerson;
+    if (!fp.enabled) return;
+    if (!fp.locked && !fp.dragging) return;
+    fp.yaw -= event.movementX * 0.0022;
+    fp.pitch -= event.movementY * 0.0022;
+    fp.pitch = Math.max(-1.3, Math.min(1.3, fp.pitch));
+    state.camera.rotation.order = "YXZ";
+    state.camera.rotation.set(fp.pitch, fp.yaw, 0);
+  }
+
+  function onFPMouseDown(event) {
+    var fp = state.firstPerson;
+    if (!fp.enabled || fp.locked || event.button !== 0) return;
+    fp.dragging = true;
+  }
+
+  function onFPMouseUp() {
+    if (state.firstPerson) state.firstPerson.dragging = false;
+  }
+
+  function onFPLockChange() {
+    var fp = state.firstPerson;
+    if (!fp) return;
+    if (state.renderer && document.pointerLockElement === state.renderer.domElement) {
+      fp.locked = true;
+    } else {
+      fp.locked = false;
+      if (fp.enabled) setFirstPerson(false);
+    }
+  }
+
+  function onFPCanvasClick() {
+    var fp = state.firstPerson;
+    if (!fp || !fp.enabled || fp.locked) return;
+    if (state.renderer.domElement.requestPointerLock) {
+      try {
+        var res = state.renderer.domElement.requestPointerLock();
+        if (res && res.catch) res.catch(function () {});
+      } catch (err) { /* ignore */ }
+    }
+  }
+
+  function updateFirstPerson(dt) {
+    var fp = state.firstPerson;
+    if (!fp.enabled) return;
+    if (state.walk && state.walk.active) {
+      updateGuidedWalk(dt);
+      return;
+    }
+    var k = state.moveKeys;
+    var f = (k.forward ? 1 : 0) - (k.back ? 1 : 0);
+    var r = (k.right ? 1 : 0) - (k.left ? 1 : 0);
+    var boost = k.boost ? 2.2 : 1;
+    var speed = 0.9 * boost;
+    var fx = -Math.sin(fp.yaw), fz = -Math.cos(fp.yaw);
+    var rx = Math.cos(fp.yaw), rz = -Math.sin(fp.yaw);
+    var dx = f * fx + r * rx;
+    var dz = f * fz + r * rz;
+    var dl = Math.hypot(dx, dz);
+    if (dl > 1) { dx /= dl; dz /= dl; }
+    var tvx = dx * speed, tvz = dz * speed;
+    var smooth = 1 - Math.exp(-dt * 10);
+    fp.vx += (tvx - fp.vx) * smooth;
+    fp.vz += (tvz - fp.vz) * smooth;
+
+    var cam = state.camera;
+    var nx = cam.position.x + fp.vx * dt;
+    if (!fpBlocked(nx, cam.position.z)) cam.position.x = nx; else fp.vx = 0;
+    var nz = cam.position.z + fp.vz * dt;
+    if (!fpBlocked(cam.position.x, nz)) cam.position.z = nz; else fp.vz = 0;
+
+    var moving = Math.hypot(fp.vx, fp.vz) > 0.05;
+    fp.bob += dt * (moving ? 9.5 * boost : 2.2);
+    var bob = moving ? Math.sin(fp.bob) * 0.009 : 0;
+    var targetY = terrainHeightAt(cam.position.x, cam.position.z) + FP_EYE + bob;
+    cam.position.y += (targetY - cam.position.y) * Math.min(1, dt * 10);
+    cam.rotation.order = "YXZ";
+    cam.rotation.set(fp.pitch, fp.yaw, 0);
   }
 
   /* ---------------- 铺装底面贴图 ---------------- */
@@ -487,6 +898,7 @@
       var mesh = new THREE.Mesh(geo, mat);
       mesh.position.y = style.y;
       mesh.renderOrder = cls === "path" ? 2 : 1;
+      mesh.receiveShadow = true;
       state.scene.add(mesh);
       state.roadMeshes.push(mesh);
       state.roadBase.push({
@@ -974,12 +1386,12 @@
 
     var rand = mulberry32(20261216);
     var blackMat = new THREE.MeshStandardMaterial({
-      color: 0x20272b, roughness: 0.7, metalness: 0.08,
-      emissive: new THREE.Color(0x0a0d0f), emissiveIntensity: 0.5
+      color: 0x050607, roughness: 0.62, metalness: 0.05,
+      emissive: new THREE.Color(0x010202), emissiveIntensity: 0.3
     });
     var wingMat = new THREE.MeshStandardMaterial({
-      color: 0x2b3439, roughness: 0.78, metalness: 0.05,
-      emissive: new THREE.Color(0x0c1114), emissiveIntensity: 0.4
+      color: 0x0a0b0c, roughness: 0.7, metalness: 0.04,
+      emissive: new THREE.Color(0x020303), emissiveIntensity: 0.25
     });
     var beakMat = new THREE.MeshStandardMaterial({
       color: 0xef5a2c, roughness: 0.45, metalness: 0.05,
@@ -987,10 +1399,6 @@
     });
     var beakTipMat = new THREE.MeshStandardMaterial({
       color: 0xf4efe4, roughness: 0.5, metalness: 0.05
-    });
-    var patchMat = new THREE.MeshStandardMaterial({
-      color: 0xf4f7f4, roughness: 0.6, metalness: 0.02,
-      emissive: new THREE.Color(0x777f7a), emissiveIntensity: 0.5
     });
 
     function makeSwan() {
@@ -1006,12 +1414,6 @@
       wing.scale.set(0.13, 0.05, 0.085);
       wing.position.set(-0.03, 0.065, 0);
       g.add(wing);
-
-      // 黑天鹅翅上的白色飞羽斑（便于从水面识别）
-      var patch = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 6), patchMat);
-      patch.scale.set(0.11, 0.028, 0.072);
-      patch.position.set(-0.06, 0.095, 0);
-      g.add(patch);
 
       // 水面轻微圆形尾波，帮助辨认天鹅位置
       var wake = new THREE.Mesh(
@@ -1278,6 +1680,8 @@
     );
     mesh.name = "terrain";
     mesh.renderOrder = -3;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
     state.scene.add(mesh);
     state.terrainMesh = mesh;
   }
@@ -1927,6 +2331,7 @@
     });
     var mesh = new THREE.Mesh(geo, mat);
     mesh.userData.building = b;
+    mesh.castShadow = true;
     state.scene.add(mesh);
 
     // 轮廓线 / 肋线
@@ -2389,6 +2794,7 @@
       if (!pool.list.length) return;
       var mesh = new THREE.InstancedMesh(carBodyGeo, pool.mat, pool.list.length);
       mesh.frustumCulled = false;
+      mesh.castShadow = true;
       pool.mesh = mesh;
       pool.list.forEach(function (car, i) { car.bodyMesh = mesh; car.bodyIdx = i; });
       carBodyMeshes.push(pool);
@@ -2396,6 +2802,7 @@
     });
     var carCabinMesh = new THREE.InstancedMesh(carCabinGeo, cabinMat, cars.length);
     carCabinMesh.frustumCulled = false;
+    carCabinMesh.castShadow = true;
     group.add(carCabinMesh);
 
     function poseCar(car, dt) {
@@ -2635,6 +3042,397 @@
     };
   }
 
+  /* ---------------- 建筑立面细节：窗框/玻璃/窗台/楼层线/大门/雨棚 ---------------- */
+  function appendFacadeGeometry(outPos, outCol, poly, hUnits, wallColor, seed, detailed) {
+    if (!poly || poly.length < 3 || hUnits < 0.9) return;
+    var n = poly.length;
+    var p0 = poly[0], p1 = poly[1];
+    var dx0 = p1[0] - p0[0], dz0 = p1[1] - p0[1];
+    var len0 = Math.hypot(dx0, dz0) || 1;
+    var nx0 = -dz0 / len0, nz0 = dx0 / len0;
+    var midx = (p0[0] + p1[0]) / 2 + nx0 * 0.03;
+    var midz = (p0[1] + p1[1]) / 2 + nz0 * 0.03;
+    var sign = pointInPoly(midx, midz, poly) ? -1 : 1;
+
+    var rnd = mulberry32(seed || 20261221);
+    // 三种立面母题，按建筑随机选用，避免每栋楼都是同一种密集小窗
+    var styleRoll = rnd();
+    var style = styleRoll < 0.34 ? "ribbon" : (styleRoll < 0.68 ? "vertical" : "grid");
+    var WHITE = new THREE.Color(0xf6f3ea);
+    var floorH = 4 / METERS_PER_UNIT;
+    var floors = Math.max(1, Math.floor(hUnits / floorH + 0.1));
+    var doorEdge = -1, doorLen = 0;
+    for (var de = 0; de < n; de++) {
+      var da = poly[de], db = poly[(de + 1) % n];
+      var dl = Math.hypot(db[0] - da[0], db[1] - da[1]);
+      if (dl > doorLen) { doorLen = dl; doorEdge = de; }
+    }
+    var hasDoor = doorLen > 1.15 && hUnits > 1.0;
+    var doorW = Math.min(0.46, doorLen * 0.34);
+    var doorH = Math.min(0.48, Math.max(0.28, hUnits * 0.52));
+    var plinthH = Math.min(0.10, hUnits * 0.18);
+    var corniceH = Math.min(0.07, hUnits * 0.14);
+
+    var frameCol = wallColor.clone().lerp(WHITE, 0.72);
+    var glassBase = new THREE.Color(0x183a4c);
+    var glassLight = new THREE.Color(0x2e637a);
+    var glassWarm = new THREE.Color(0x8c744d);
+    var doorCol = new THREE.Color(0x3c2b21);
+    var plinthCol = wallColor.clone().multiplyScalar(0.6);
+    var corniceCol = wallColor.clone().lerp(WHITE, 0.24);
+    var bandCol = wallColor.clone().multiplyScalar(0.82);
+
+    function pushVert(x, y, z, c) {
+      outPos.push(x, y, z);
+      outCol.push(c.r, c.g, c.b);
+    }
+
+    for (var ei = 0; ei < n; ei++) {
+      var a = poly[ei], b = poly[(ei + 1) % n];
+      var dx = b[0] - a[0], dz = b[1] - a[1];
+      var len = Math.hypot(dx, dz);
+      if (len < 0.3) continue;
+      var tx = dx / len, tz = dz / len;
+      var nx = -tz * sign, nz = tx * sign;
+      var ax = a[0], az = a[1];
+
+      function ptAt(s, off) {
+        return [ax + tx * s + nx * off, az + tz * s + nz * off];
+      }
+      function addBand(s1, s2, y1, y2, off, col) {
+        if (s2 - s1 < 1e-4 || y2 - y1 < 1e-4) return;
+        var c1 = ptAt(s1, off), c2 = ptAt(s2, off);
+        var A = [c1[0], y1, c1[1]], B = [c2[0], y1, c2[1]];
+        var C = [c2[0], y2, c2[1]], D = [c1[0], y2, c1[1]];
+        pushVert(A[0], A[1], A[2], col);
+        pushVert(B[0], B[1], B[2], col);
+        pushVert(C[0], C[1], C[2], col);
+        pushVert(A[0], A[1], A[2], col);
+        pushVert(C[0], C[1], C[2], col);
+        pushVert(D[0], D[1], D[2], col);
+      }
+      function addFlatQuad(s1, s2, outA, outB, y, col) {
+        var P1 = ptAt(s1, outA), P2 = ptAt(s2, outA);
+        var P3 = ptAt(s2, outB), P4 = ptAt(s1, outB);
+        pushVert(P1[0], y, P1[1], col);
+        pushVert(P2[0], y, P2[1], col);
+        pushVert(P3[0], y, P3[1], col);
+        pushVert(P1[0], y, P1[1], col);
+        pushVert(P3[0], y, P3[1], col);
+        pushVert(P4[0], y, P4[1], col);
+      }
+
+      // 基座 / 腰线 / 檐口
+      addBand(0, len, 0.01, plinthH, 0.01, plinthCol);
+      addBand(0, len, hUnits - corniceH, hUnits - 0.004, 0.02, corniceCol);
+      for (var fb = 1; fb < floors; fb++) {
+        var by = fb * floorH;
+        if (by > plinthH + 0.06 && by < hUnits - corniceH - 0.03) {
+          addBand(0, len, by - 0.011, by + 0.011, 0.008, bandCol);
+        }
+      }
+
+      // 窗户：按立面母题生成，留出大片墙面，降低重复密度
+      var margin = 0.3;
+      var usable = len - margin * 2;
+      var winTopLimit = hUnits - corniceH - 0.04;
+      var floorWinH = Math.min(0.3, floorH * 0.46);
+      var pad = detailed ? 0.03 : 0.022;
+
+      if (usable > 0.55) {
+        if (style === "ribbon" && detailed && usable > 1.5) {
+          // 现代横向带窗：每层一条长窗，由宽墙垛分成 1~2 段
+          var segCount = Math.max(1, Math.round(usable / 3.4));
+          var pier = 0.42;
+          var segLen = (usable - (segCount - 1) * pier) / segCount;
+          for (var rf = 0; rf < floors; rf++) {
+            if (rf === 0 && ei === doorEdge && hasDoor) continue;
+            var ry0 = rf === 0 ? Math.max(plinthH + 0.08, 0.19) : rf * floorH + floorH * 0.3;
+            var ry1 = ry0 + Math.min(0.24, floorH * 0.42);
+            if (ry1 > winTopLimit) continue;
+            for (var rs = 0; rs < segCount; rs++) {
+              var s1 = margin + rs * (segLen + pier);
+              var s2 = Math.min(len - margin, s1 + segLen);
+              if (s2 - s1 < 0.55) continue;
+              var rFcol = frameCol.clone().multiplyScalar(0.9 + rnd() * 0.12);
+              var rGcol = glassBase.clone().lerp(glassLight, 0.3 + rnd() * 0.4);
+              addBand(s1 - pad, s2 + pad, ry0 - pad, ry1 + pad, 0.012, rFcol);
+              addBand(s1, s2, ry0, ry1, 0.018, rGcol);
+              for (var ms = s1 + 0.85; ms < s2 - 0.3; ms += 0.85) {
+                addBand(ms - 0.01, ms + 0.01, ry0 + 0.008, ry1 - 0.008, 0.022, rFcol);
+              }
+              addBand(s1 - pad * 1.1, s2 + pad * 1.1, ry0 - pad * 1.6, ry0 - pad * 0.65, 0.023, corniceCol);
+            }
+          }
+        } else if (style === "grid" || !detailed) {
+          // 宽开间大窗：每跨只开一扇大窗，窗间留宽墙垛
+          var gSpacing = detailed ? 1.55 : 1.4;
+          var gBays = Math.max(1, Math.floor(usable / gSpacing));
+          var gBayW = usable / gBays;
+          for (var gf = 0; gf < floors; gf++) {
+            var gy0 = gf === 0 ? Math.max(plinthH + 0.08, 0.19) : gf * floorH + floorH * 0.3;
+            var gy1 = gy0 + Math.min(detailed ? 0.36 : 0.3, floorH * 0.56);
+            if (gy1 > winTopLimit) continue;
+            for (var gb = 0; gb < gBays; gb++) {
+              if (detailed && gBays >= 3 && gb % 2 === 1 && rnd() < 0.35) continue;
+              if (!detailed && rnd() < 0.28) continue;
+              var gcs = margin + (gb + 0.5) * gBayW;
+              var gWinW = Math.min(0.52, gBayW * 0.42);
+              if (gf === 0 && ei === doorEdge && hasDoor) {
+                if (Math.abs(gcs - len / 2) < doorW * 0.5 + gWinW * 0.5 + 0.1) continue;
+              }
+              var gFcol = frameCol.clone().multiplyScalar(0.9 + rnd() * 0.13);
+              var gGcol = glassBase.clone().lerp(rnd() < 0.12 ? glassWarm : glassLight, 0.3 + rnd() * 0.42);
+              addBand(gcs - gWinW / 2 - pad, gcs + gWinW / 2 + pad, gy0 - pad, gy1 + pad, 0.012, gFcol);
+              addBand(gcs - gWinW / 2, gcs + gWinW / 2, gy0, gy1, 0.018, gGcol);
+              if (detailed) {
+                addBand(gcs - 0.011, gcs + 0.011, gy0 + 0.01, gy1 - 0.01, 0.022, gFcol);
+                addBand(gcs - gWinW / 2 - pad * 1.1, gcs + gWinW / 2 + pad * 1.1,
+                  gy0 - pad * 1.6, gy0 - pad * 0.65, 0.023, corniceCol);
+              }
+            }
+          }
+        } else {
+          // 古典竖窗：成对/成组排列，每三跨留一段空墙
+          var vSpacing = detailed ? 1.12 : 1.45;
+          var vBays = Math.max(1, Math.floor(usable / vSpacing));
+          var vBayW = usable / vBays;
+          for (var vf = 0; vf < floors; vf++) {
+            var vy0 = vf === 0 ? Math.max(plinthH + 0.08, 0.19) : vf * floorH + floorH * 0.3;
+            var vy1 = vy0 + floorWinH;
+            if (vy1 > winTopLimit) continue;
+            for (var vb = 0; vb < vBays; vb++) {
+              if (vBays >= 3 && vb % 3 === 2 && rnd() < 0.8) continue;
+              if (rnd() < 0.1) continue;
+              var vcs = margin + (vb + 0.5) * vBayW;
+              var vWinW = Math.min(0.27, vBayW * 0.42);
+              if (vf === 0 && ei === doorEdge && hasDoor) {
+                if (Math.abs(vcs - len / 2) < doorW * 0.5 + vWinW * 0.5 + 0.1) continue;
+              }
+              var vFcol = frameCol.clone().multiplyScalar(0.9 + rnd() * 0.13);
+              var vGcol = glassBase.clone().lerp(rnd() < 0.12 ? glassWarm : glassLight, 0.3 + rnd() * 0.42);
+              addBand(vcs - vWinW / 2 - pad, vcs + vWinW / 2 + pad, vy0 - pad, vy1 + pad, 0.012, vFcol);
+              addBand(vcs - vWinW / 2, vcs + vWinW / 2, vy0, vy1, 0.018, vGcol);
+              if (detailed) {
+                addBand(vcs - 0.01, vcs + 0.01, vy0 + 0.01, vy1 - 0.01, 0.022, vFcol);
+                addBand(vcs - vWinW / 2 - pad * 1.1, vcs + vWinW / 2 + pad * 1.1,
+                  vy0 - pad * 1.6, vy0 - pad * 0.65, 0.023, corniceCol);
+              }
+            }
+          }
+        }
+      }
+
+      // 大门 + 雨棚（位于最长边中部）
+      if (hasDoor && ei === doorEdge) {
+        var ds = len / 2;
+        addBand(ds - doorW / 2 - 0.06, ds + doorW / 2 + 0.06, 0.01, doorH + 0.07, 0.014, corniceCol);
+        addBand(ds - doorW / 2, ds + doorW / 2, 0.02, doorH, 0.02, doorCol);
+        addBand(ds - 0.012, ds + 0.012, 0.02, doorH, 0.026, frameCol);
+        // 门把手
+        addBand(ds - 0.07, ds - 0.055, doorH * 0.42, doorH * 0.56, 0.029, corniceCol);
+        addBand(ds + 0.055, ds + 0.07, doorH * 0.42, doorH * 0.56, 0.029, corniceCol);
+        // 雨棚顶面与正面檐板
+        var cy = doorH + 0.11;
+        addFlatQuad(ds - doorW / 2 - 0.14, ds + doorW / 2 + 0.14, 0.02, 0.34, cy, corniceCol);
+        addBand(ds - doorW / 2 - 0.14, ds + doorW / 2 + 0.14, cy - 0.035, cy + 0.01, 0.34, corniceCol);
+        // 入口台阶
+        addFlatQuad(ds - doorW / 2 - 0.06, ds + doorW / 2 + 0.06, 0.02, 0.26, 0.018, new THREE.Color(0x8d8f8c));
+      }
+    }
+  }
+
+  /* ---------------- 跨湖桥梁（道路/步道跨过水体时生成桥面、栏杆与桥墩） ---------------- */
+  function buildBridges(roads, lakes) {
+    state.fpBridges = [];
+    var lakeItems = (lakes || []).filter(function (l) {
+      return l.poly && l.poly.length >= 3;
+    }).map(function (l) {
+      return { poly: l.poly, bb: bboxOf(l.poly) };
+    });
+    if (!lakeItems.length) return;
+
+    function inWater(x, z) {
+      for (var i = 0; i < lakeItems.length; i++) {
+        var l = lakeItems[i];
+        if (x > l.bb[0] && x < l.bb[1] && z > l.bb[2] && z < l.bb[3] && pointInPoly(x, z, l.poly)) return true;
+      }
+      return false;
+    }
+
+    var positions = [];
+    var colors = [];
+
+    function pushVert(x, y, z, col) {
+      positions.push(x, y, z);
+      colors.push(col.r, col.g, col.b);
+    }
+    function addQuad(a, b, c, d, col) {
+      pushVert(a[0], a[1], a[2], col); pushVert(b[0], b[1], b[2], col); pushVert(c[0], c[1], c[2], col);
+      pushVert(a[0], a[1], a[2], col); pushVert(c[0], c[1], c[2], col); pushVert(d[0], d[1], d[2], col);
+    }
+    function addStrip(leftPts, rightPts, y, col) {
+      for (var i = 0; i < leftPts.length - 1; i++) {
+        addQuad(
+          [leftPts[i][0], y, leftPts[i][1]],
+          [leftPts[i + 1][0], y, leftPts[i + 1][1]],
+          [rightPts[i + 1][0], y, rightPts[i + 1][1]],
+          [rightPts[i][0], y, rightPts[i][1]],
+          col
+        );
+      }
+    }
+    function addSideWall(pts, yTop, yBot, col) {
+      for (var i = 0; i < pts.length - 1; i++) {
+        addQuad(
+          [pts[i][0], yTop, pts[i][1]],
+          [pts[i + 1][0], yTop, pts[i + 1][1]],
+          [pts[i + 1][0], yBot, pts[i + 1][1]],
+          [pts[i][0], yBot, pts[i][1]],
+          col
+        );
+      }
+    }
+    function addBox(cx, cz, w, d, y0, y1, col) {
+      var x0 = cx - w / 2, x1 = cx + w / 2, z0 = cz - d / 2, z1 = cz + d / 2;
+      addQuad([x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], col);
+      addQuad([x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0], col);
+      addQuad([x1, y0, z1], [x0, y0, z1], [x0, y1, z1], [x1, y1, z1], col);
+      addQuad([x0, y0, z1], [x0, y0, z0], [x0, y1, z0], [x0, y1, z1], col);
+      addQuad([x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], col);
+    }
+
+    var deckCol = new THREE.Color(0x968f80);
+    var deckDark = new THREE.Color(0x6d675c);
+    var railCol = new THREE.Color(0xd8d2c2);
+    var postCol = new THREE.Color(0xb0a998);
+    var pierCol = new THREE.Color(0x5d5952);
+    var DECK_Y = 0.078;
+    var DECK_T = 0.055;
+    var RAIL_H = 0.18;
+    var PIER_BOTTOM = -0.82;
+
+    (roads || []).forEach(function (r) {
+      if (!r.pts || r.pts.length < 2) return;
+      if (r.cls === "road" && (r.w || 1.2) >= 3.2) return;
+      var pts = r.pts;
+      var runs = [];
+      var cur = null;
+      for (var i = 0; i < pts.length - 1; i++) {
+        var a = pts[i], b = pts[i + 1];
+        var mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2;
+        var wet = inWater(mx, mz) || inWater(a[0], a[1]) || inWater(b[0], b[1]);
+        if (wet) {
+          if (!cur) cur = [a];
+          cur.push(b);
+        } else if (cur) {
+          cur.push(b);
+          runs.push(cur);
+          cur = null;
+        }
+      }
+      if (cur) runs.push(cur);
+
+      runs.forEach(function (run) {
+        // 仅保留足够长的跨水段，并去掉连续重复点
+        var clean = [];
+        run.forEach(function (p) {
+          if (!clean.length || Math.hypot(clean[clean.length - 1][0] - p[0], clean[clean.length - 1][1] - p[1]) > 0.05) {
+            clean.push(p);
+          }
+        });
+        if (clean.length < 2) return;
+        var total = 0;
+        for (var ci = 0; ci < clean.length - 1; ci++) {
+          total += Math.hypot(clean[ci + 1][0] - clean[ci][0], clean[ci + 1][1] - clean[ci][1]);
+        }
+        if (total < 1.2) return;
+
+        var w = Math.min(2.2, Math.max(0.9, (r.w || 0.6) * 1.5));
+        var half = w / 2;
+        var left = offsetPolyline(clean, half);
+        var right = offsetPolyline(clean, -half);
+        // 桥面 + 侧梁
+        addStrip(left, right, DECK_Y, deckCol);
+        addSideWall(left, DECK_Y, DECK_Y - DECK_T, deckDark);
+        addSideWall(right, DECK_Y, DECK_Y - DECK_T, deckDark);
+        // 栏杆顶带
+        var railLO = offsetPolyline(clean, half - 0.03);
+        var railLI = offsetPolyline(clean, half - 0.09);
+        var railRI = offsetPolyline(clean, -(half - 0.09));
+        var railRO = offsetPolyline(clean, -(half - 0.03));
+        addStrip(railLO, railLI, DECK_Y + RAIL_H, railCol);
+        addStrip(railRI, railRO, DECK_Y + RAIL_H, railCol);
+        addSideWall(railLO, DECK_Y + RAIL_H, DECK_Y, railCol);
+        addSideWall(railRO, DECK_Y + RAIL_H, DECK_Y, railCol);
+
+        // 栏杆立柱 & 桥墩：沿路径按里程插值
+        var step = 0.95;
+        var dist = 0;
+        for (var si = 0; si < clean.length - 1; si++) {
+          var p0 = clean[si], p1 = clean[si + 1];
+          var segLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+          var tx = (p1[0] - p0[0]) / (segLen || 1), tz = (p1[1] - p0[1]) / (segLen || 1);
+          var nx = -tz, nz = tx;
+          var d = 0;
+          while (d < segLen) {
+            var t = d / (segLen || 1);
+            var px = p0[0] + (p1[0] - p0[0]) * t;
+            var pz = p0[1] + (p1[1] - p0[1]) * t;
+            var m = dist + d;
+            // 每 0.95 一个栏杆柱
+            addBox(px + nx * (half - 0.06), pz + nz * (half - 0.06), 0.055, 0.055, DECK_Y, DECK_Y + RAIL_H + 0.02, postCol);
+            addBox(px - nx * (half - 0.06), pz - nz * (half - 0.06), 0.055, 0.055, DECK_Y, DECK_Y + RAIL_H + 0.02, postCol);
+            // 每 ~2.85 一个桥墩（两侧）
+            var nearPier = (Math.floor(m / 2.85) !== Math.floor((m + 0.2) / 2.85)) || (m < 0.25);
+            if (nearPier) {
+              addBox(px + nx * (half - 0.16), pz + nz * (half - 0.16), 0.11, 0.11, PIER_BOTTOM, DECK_Y - DECK_T, pierCol);
+              addBox(px - nx * (half - 0.16), pz - nz * (half - 0.16), 0.11, 0.11, PIER_BOTTOM, DECK_Y - DECK_T, pierCol);
+            }
+            d += step;
+          }
+          dist += segLen;
+          for (var fi = 0; fi < clean.length - 1; fi++) { /* noop */ }
+        }
+        // 末端封口柱
+        var e0 = clean[clean.length - 1];
+        var ep = clean[clean.length - 2];
+        var et = Math.atan2(e0[1] - ep[1], e0[0] - ep[0]);
+        var enx = -Math.sin(et), enz = Math.cos(et);
+        addBox(e0[0] + enx * (half - 0.06), e0[1] + enz * (half - 0.06), 0.06, 0.06, DECK_Y, DECK_Y + RAIL_H + 0.04, postCol);
+        addBox(e0[0] - enx * (half - 0.06), e0[1] - enz * (half - 0.06), 0.06, 0.06, DECK_Y, DECK_Y + RAIL_H + 0.04, postCol);
+
+        // 记录桥面走廊，第一人称可以通过桥面跨湖
+        for (var bi = 0; bi < clean.length - 1; bi++) {
+          state.fpBridges.push({
+            x1: clean[bi][0], z1: clean[bi][1],
+            x2: clean[bi + 1][0], z2: clean[bi + 1][1],
+            half: half + 0.08
+          });
+        }
+      });
+    });
+
+    if (!positions.length) return;
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+    var mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.85,
+      metalness: 0.05,
+      side: THREE.DoubleSide,
+      emissive: new THREE.Color(0x061014),
+      emissiveIntensity: 0.22
+    });
+    var mesh = new THREE.Mesh(geo, mat);
+    mesh.name = "bridges";
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    state.scene.add(mesh);
+  }
+
   /* ---------------- 建模 ---------------- */
   function build(data) {
     // 地面按湖面挖孔
@@ -2642,6 +3440,9 @@
 
     // 道路
     buildRoads(data.roads);
+
+    // 道路/步道跨过水体处生成桥梁
+    buildBridges(data.roads, data.lakes);
 
     // 下沉湖底：起伏地形网格（水面以下可透见，浅滩露出水面）
     buildLakeBeds(data.lakes);
@@ -2783,6 +3584,20 @@
     // 车辆、电动车与行人（动态 + 静态）
     buildTraffic(data);
 
+    // 建筑立面细节共享材质（窗框/玻璃/门/腰线，顶点色）
+    if (!state.facadeMat) {
+      state.facadeMat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.58,
+        metalness: 0.12,
+        transparent: true,
+        opacity: 0.96,
+        side: THREE.DoubleSide,
+        emissive: new THREE.Color(0x06141c),
+        emissiveIntensity: 0.28
+      });
+    }
+
     // 建筑
     data.buildings.forEach(function (b) {
       var fp = (window.NAMED_FOOTPRINTS || {})[b.id];
@@ -2795,6 +3610,7 @@
       var hasPoly = !!(fp && fp.poly);
       var hUnits = (b.parcel ? Math.min(b.h, 10) : b.h) / METERS_PER_UNIT;
       b.hUnits = hUnits;
+      var extras = [];
 
       if (b.name === "小巨蛋") {
         buildXiaoJudan(b, hUnits);
@@ -2854,6 +3670,7 @@
       }
 
       mesh.userData.building = b;
+      mesh.castShadow = true;
       state.scene.add(mesh);
 
       var edges = new THREE.LineSegments(
@@ -2884,6 +3701,7 @@
         roof = new THREE.Mesh(new THREE.ShapeGeometry(shape), roofMat);
         roof.rotation.x = -Math.PI / 2;
         roof.position.y = hUnits + 0.02;
+        roof.castShadow = true;
         state.scene.add(roof);
       } else {
         roof = new THREE.Mesh(
@@ -2895,6 +3713,26 @@
         if (isOval) roof.scale.set(b.w / 2, 1, b.d / 2);
         roof.position.set(b.x, hUnits + 0.075, b.z);
         state.scene.add(roof);
+      }
+
+      // 立面细节：窗户 / 窗框 / 窗台 / 基座 / 腰线 / 大门 / 雨棚
+      if (hasPoly && fp.poly && fp.poly.length >= 3) {
+        var fpos = [];
+        var fcol = [];
+        appendFacadeGeometry(
+          fpos, fcol, fp.poly, hUnits, wall,
+          Math.floor(Math.abs(b.x * 37 + b.z * 53)) + 11, true
+        );
+        if (fpos.length) {
+          var fgeo = new THREE.BufferGeometry();
+          fgeo.setAttribute("position", new THREE.Float32BufferAttribute(fpos, 3));
+          fgeo.setAttribute("color", new THREE.Float32BufferAttribute(fcol, 3));
+          fgeo.computeVertexNormals();
+          var facadeMesh = new THREE.Mesh(fgeo, state.facadeMat);
+          facadeMesh.name = "facade-" + b.id;
+          state.scene.add(facadeMesh);
+          extras.push(facadeMesh);
+        }
       }
 
       var floors = [];
@@ -2943,6 +3781,7 @@
         roof: roof,
         edges: edges,
         floors: floors,
+        extras: extras,
         label: label,
         footprint: hasPoly,
         categoryVisible: true
@@ -2952,6 +3791,7 @@
     buildFootprints();
     buildUnderground(data);
     buildTrees(data);
+    buildFPColliders();
     setXray(state.xray);
   }
 
@@ -2987,7 +3827,11 @@
       opacity: 0.35
     });
 
-    list.forEach(function (f) {
+    var genericFacadePos = [];
+    var genericFacadeCol = [];
+    var genericWallColor = new THREE.Color(0xb6b0a6);
+
+    list.forEach(function (f, idx) {
       if (!f.poly || f.poly.length < 3) return;
 
       var shape = makeShape(f.poly, f.holes);
@@ -3010,6 +3854,7 @@
       var mesh = new THREE.Mesh(geo, mat);
       mesh.rotation.x = -Math.PI / 2;
       mesh.position.y = 0;
+      mesh.castShadow = true;
 
       var edges = new THREE.LineSegments(
         new THREE.EdgesGeometry(geo),
@@ -3018,7 +3863,22 @@
       mesh.add(edges);
 
       group.add(mesh);
+
+      appendFacadeGeometry(
+        genericFacadePos, genericFacadeCol, f.poly, height, genericWallColor,
+        9001 + idx * 17, false
+      );
     });
+
+    if (genericFacadePos.length && state.facadeMat) {
+      var gfGeo = new THREE.BufferGeometry();
+      gfGeo.setAttribute("position", new THREE.Float32BufferAttribute(genericFacadePos, 3));
+      gfGeo.setAttribute("color", new THREE.Float32BufferAttribute(genericFacadeCol, 3));
+      gfGeo.computeVertexNormals();
+      var gfMesh = new THREE.Mesh(gfGeo, state.facadeMat);
+      gfMesh.name = "generic-facades";
+      group.add(gfMesh);
+    }
 
     state.details = group;
     state.detailMat = mat;
@@ -3591,6 +4451,7 @@
     for (var ti = 0; ti < trunkMatrices.length; ti++) trunkMesh.setMatrixAt(ti, trunkMatrices[ti]);
     trunkMesh.instanceMatrix.needsUpdate = true;
     trunkMesh.frustumCulled = false;
+    trunkMesh.castShadow = true;
     group.add(trunkMesh);
 
     Object.keys(groups).forEach(function (key) {
@@ -3600,6 +4461,7 @@
       for (var i = 0; i < grp.matrices.length; i++) mesh.setMatrixAt(i, grp.matrices[i]);
       mesh.instanceMatrix.needsUpdate = true;
       mesh.frustumCulled = false;
+      mesh.castShadow = true;
       group.add(mesh);
     });
 
@@ -3677,6 +4539,10 @@
       label.visible = on;
     });
     if (state.detailMat) state.detailMat.opacity = on ? 0.3 : 0.92;
+    if (state.facadeMat) {
+      state.facadeMat.opacity = on ? 0.2 : 0.96;
+      state.facadeMat.depthWrite = !on;
+    }
 
     state.entries.forEach(function (entry) {
       entry.mesh.material.opacity = on ? 0.44 : 0.96;
@@ -3786,6 +4652,7 @@
 
   /* ---------------- 相机飞行 ---------------- */
   function focus(building) {
+    if (state.firstPerson && state.firstPerson.enabled) setFirstPerson(false);
     var size = Math.max(building.w, building.d);
     var h = building.hUnits || 3;
     var toPos = new THREE.Vector3(
@@ -3805,6 +4672,158 @@
     };
   }
 
+  function flyTo(pos, target, duration) {
+    if (state.firstPerson && state.firstPerson.enabled) setFirstPerson(false);
+    state.flying = {
+      t: 0,
+      duration: duration || 1.3,
+      fromPos: state.camera.position.clone(),
+      toPos: new THREE.Vector3(pos[0], pos[1], pos[2]),
+      fromTarget: state.controls.target.clone(),
+      toTarget: new THREE.Vector3(target[0], target[1], target[2])
+    };
+  }
+
+  /* ---------------- 最短路线渲染 ---------------- */
+  function disposeGroup(group) {
+    if (!group) return;
+    group.traverse(function (o) {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        if (o.material.map) o.material.map.dispose();
+        o.material.dispose();
+      }
+    });
+  }
+
+  function clearRoute() {
+    if (state.routeGroup) {
+      state.routeGroup.traverse(function (o) {
+        if (o.element && o.element.parentNode) {
+          o.element.parentNode.removeChild(o.element);
+        }
+      });
+      state.scene.remove(state.routeGroup);
+      disposeGroup(state.routeGroup);
+      state.routeGroup = null;
+      state.routeMat = null;
+    }
+  }
+
+  function showRoute(points) {
+    clearRoute();
+    if (!points || points.length < 2) return;
+    var group = new THREE.Group();
+    group.name = "route";
+
+    function buildRibbonGeo(width, y) {
+      var half = width / 2;
+      var left = offsetPolyline(points, half);
+      var right = offsetPolyline(points, -half);
+      var cum = 0;
+      var pos = [];
+      var dist = [];
+      function pushV(p, d) {
+        pos.push(p[0], y, p[1]);
+        dist.push(d);
+      }
+      for (var i = 0; i < points.length - 1; i++) {
+        var segLen = Math.hypot(points[i + 1][0] - points[i][0], points[i + 1][1] - points[i][1]);
+        var d0 = cum;
+        var d1 = cum + segLen;
+        var l0 = left[i], r0 = right[i], l1 = left[i + 1], r1 = right[i + 1];
+        pushV(l0, d0); pushV(l1, d1); pushV(r0, d0);
+        pushV(r0, d0); pushV(l1, d1); pushV(r1, d1);
+        cum = d1;
+      }
+      var g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute("aDist", new THREE.Float32BufferAttribute(dist, 1));
+      return g;
+    }
+
+    // 外侧柔光带 + 内侧流动亮带
+    var glow = new THREE.Mesh(
+      buildRibbonGeo(1.9, 0.082),
+      new THREE.MeshBasicMaterial({
+        color: 0x19e3ff, transparent: true, opacity: 0.28,
+        depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending
+      })
+    );
+    glow.renderOrder = 5;
+    group.add(glow);
+
+    var geo = buildRibbonGeo(0.8, 0.088);
+    var mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uColor: { value: new THREE.Color(0x19f0ff) }
+      },
+      vertexShader: [
+        "attribute float aDist;",
+        "varying float vDist;",
+        "void main() {",
+        "  vDist = aDist;",
+        "  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);",
+        "}"
+      ].join("\n"),
+      fragmentShader: [
+        "uniform float uTime;",
+        "uniform vec3 uColor;",
+        "varying float vDist;",
+        "void main() {",
+        "  float flow = smoothstep(0.45, 1.0, sin(vDist * 1.5 - uTime * 5.5) * 0.5 + 0.5);",
+        "  vec3 col = mix(uColor, vec3(1.0, 0.95, 0.55), flow * 0.85);",
+        "  float alpha = 0.86 + flow * 0.14;",
+        "  gl_FragColor = vec4(col, alpha);",
+        "}"
+      ].join("\n"),
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+    var ribbon = new THREE.Mesh(geo, mat);
+    ribbon.renderOrder = 6;
+    group.add(ribbon);
+    state.routeMat = mat;
+
+    function addMarker(p, color, text) {
+      var ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.55, 0.82, 28),
+        new THREE.MeshBasicMaterial({
+          color: color, transparent: true, opacity: 0.9,
+          side: THREE.DoubleSide, depthWrite: false
+        })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(p[0], 0.095, p[1]);
+      ring.renderOrder = 6;
+      group.add(ring);
+      var dot = new THREE.Mesh(
+        new THREE.CircleGeometry(0.22, 20),
+        new THREE.MeshBasicMaterial({
+          color: color, transparent: true, opacity: 0.95,
+          side: THREE.DoubleSide, depthWrite: false
+        })
+      );
+      dot.rotation.x = -Math.PI / 2;
+      dot.position.set(p[0], 0.097, p[1]);
+      dot.renderOrder = 6;
+      group.add(dot);
+      var el = document.createElement("div");
+      el.className = "route-pin " + (text === "起点" ? "is-start" : "is-end");
+      el.textContent = text;
+      var label = new THREE.CSS2DObject(el);
+      label.position.set(p[0], 0.95, p[1]);
+      group.add(label);
+    }
+    addMarker(points[0], 0x6fffd0, "起点");
+    addMarker(points[points.length - 1], 0xffd166, "终点");
+
+    state.routeGroup = group;
+    state.scene.add(group);
+  }
+
   /* ---------------- 分类筛选 ---------------- */
   function filter(category) {
     state.entries.forEach(function (entry) {
@@ -3814,6 +4833,7 @@
       entry.edges.visible = show;
       entry.categoryVisible = show;
       entry.label.visible = show;
+      (entry.extras || []).forEach(function (m) { m.visible = show; });
       entry.floors.forEach(function (slab) {
         slab.visible = show && state.xray;
       });
@@ -3898,22 +4918,27 @@
     });
     updateFish(state.elapsed);
     updateSwans(state.elapsed);
+    if (state.routeMat) state.routeMat.uniforms.uTime.value = state.elapsed;
     if (state.traffic) state.traffic.update(dt, state.elapsed);
 
     if (window.Weather && Weather.update) Weather.update(dt);
 
-    if (state.flying) {
-      var f = state.flying;
-      f.t = Math.min(1, f.t + dt / f.duration);
-      var k = f.t * f.t * (3 - 2 * f.t);
-      state.camera.position.lerpVectors(f.fromPos, f.toPos, k);
-      state.controls.target.lerpVectors(f.fromTarget, f.toTarget, k);
-      if (f.t >= 1) state.flying = null;
+    if (state.firstPerson && state.firstPerson.enabled) {
+      updateFirstPerson(dt);
     } else {
-      updateFreeMove(dt);
+      if (state.flying) {
+        var f = state.flying;
+        f.t = Math.min(1, f.t + dt / f.duration);
+        var k = f.t * f.t * (3 - 2 * f.t);
+        state.camera.position.lerpVectors(f.fromPos, f.toPos, k);
+        state.controls.target.lerpVectors(f.fromTarget, f.toTarget, k);
+        if (f.t >= 1) state.flying = null;
+      } else {
+        updateFreeMove(dt);
+      }
+      state.controls.update();
     }
 
-    state.controls.update();
     state.camera.updateMatrixWorld();
     updateLabels();
     state.renderer.render(state.scene, state.camera);
@@ -3925,6 +4950,14 @@
     build: build,
     select: select,
     focus: focus,
+    flyTo: flyTo,
+    setFirstPerson: setFirstPerson,
+    isFirstPerson: function () { return !!(state.firstPerson && state.firstPerson.enabled); },
+    startGuidedWalk: startGuidedWalk,
+    stopGuidedWalk: stopGuidedWalk,
+    getGuidedProgress: getGuidedProgress,
+    showRoute: showRoute,
+    clearRoute: clearRoute,
     filter: filter,
     setXray: setXray,
     applyTheme: applyTheme,
